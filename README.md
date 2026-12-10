@@ -155,15 +155,16 @@ controls wired to real actions.
 | **Right nav knob** | left/right = prev/next clip · up/down = animation speed |
 | **FUNC** (by the display) | toggle retro glow |
 | **ESC** (top-right) | quit |
+| **Pioneer logo** | open or close the control guide |
+| **Ctrl + scroll** | scale the widget up or down around the pointer |
 | drag body / edges | move / resize the window (aspect-locked) |
 
 Press the same preset again to cycle within its theme. Hover over a preset to see its name and clip count.
 
 Keyboard controls include left/right for clips, up/down for speed, F for glow, 1?6 for themes, F1 for the control map, and Esc to close. On Windows, Ctrl+Left and Ctrl+Right change music tracks.
 
-The control map above is also shown on the faceplate for a few seconds at
-launch, and `F1` brings it back. `Esc` closes it rather than quitting, so
-dismissing the overlay can't take the app down with it.
+Click the Pioneer logo or press F1 to toggle the control guide. At smaller sizes,
+scroll or use PgUp and PgDn to see the rest of the guide. Esc closes the guide first.
 
 **Install the `.deb`** (see [Releases](../../releases) for the latest build):
 

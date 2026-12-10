@@ -14,6 +14,7 @@ OEL animations on the head-unit's blue screen. The stereo's own controls work:
   FUNC button      toggle retro glow
   ESC (top-right)  quit
   body / edges     drag to move / resize the window
+  Pioneer logo     toggle the control guide
 
 ...and the keyboard mirrors them:
 
@@ -24,8 +25,8 @@ OEL animations on the head-unit's blue screen. The stereo's own controls work:
   Ctrl+Left/Right  previous / next music track on Windows
   T / E            toggle track title / live spectrum on Windows
   Esc              quit
-  F1               show the control-map overlay (also shown for a few
-                   seconds at launch; see HELP_FULL / _draw_help)
+  Ctrl+wheel       scale the widget around the pointer
+  F1               toggle the control guide
 
 Native PyQt6 — reuses decode_lkd() from decode.py for decoding only.
 
@@ -109,51 +110,42 @@ G = {
     "audio": (0.7525, 0.4230),
     "mode": (0.938, 0.755, 0.041, 0.056),
     "eq": (0.184, 0.810, 0.046, 0.048),
+    "logo": (0.493, 0.235, 0.063, 0.048),
     "esc":  (0.9480, 0.2797), "esc_hw": 0.0390, "esc_hh": 0.0675,
 }
 
 FPS_MIN, FPS_MAX = 4, 30
 EDGE = 8  # px border for resize grab
+ZOOM_STEP = 1.10
 OEL_WIDTH, OEL_HEIGHT = 512, 128
 DOT_PITCH = 4
 TITLE_SPEED = 160  # OEL pixels per second
 TITLE_BLOOM_PAD = 24
 
 # ---- control-map overlay ----------------------------------------------------
-# Shown automatically on launch and re-openable with F1. Two side-by-side
-# groups: what the head-unit's own buttons do, and the keyboard equivalents.
-HELP_FULL = (
-    ("HEAD UNIT", (("PRESET 1-6",  "select / cycle theme"),
+# The faceplate controls and keyboard shortcuts share a scrollable guide.
+HELP_GROUPS = (
+    ("FACEPLATE", (("PIONEER", "toggle this guide"),
+                   ("PRESETS 1–6", "select / cycle theme"),
                    ("LEFT KNOB",   "drag / scroll = volume"),
                    ("NAV ← →", "prev / next track" if WINDOWS else "prev / next clip"),
                    ("NAV ↑ ↓", "animation speed"),
                    *((("AUDIO", "play / pause"), ("MODE", "track title"),
                       ("LEFT EQ", "live spectrum")) if WINDOWS else ()),
                    ("FUNC",        "toggle retro glow"),
-                   ("ESC",         "quit"),
+                   ("ESC BUTTON",  "quit"),
                    ("BODY / EDGE", "drag to move / resize"))),
-    ("KEYBOARD",  ((" ← →", "prev / next clip"),
-                   (" ↑ ↓", "animation speed"),
+    ("SHORTCUTS", (("Ctrl + wheel", "scale around the pointer"),
+                   ("← / →", "prev / next clip"),
+                   ("↑ / ↓", "animation speed"),
                    ("F",       "toggle retro glow"),
-                   ("1 - 6",   "select / cycle theme"),
-                  *((("T / E", "track title / spectrum"),) if WINDOWS else ()),
-                  ("F1",      "show this help"),
-                   ("Esc",     "quit"))),
+                   ("1–6", "select / cycle theme"),
+                   *((("Ctrl + ← / →", "prev / next track"),
+                      ("T / E", "track title / spectrum")) if WINDOWS else ()),
+                   ("F1", "toggle this guide"),
+                   ("Esc", "close guide / quit"))),
 )
-# Degraded layout: near the ~519x167 minimum window size the full table can't
-# be drawn legibly, so we drop to a keys-only shortlist (no group header) and
-# point the user at the faceplate. _draw_help picks whichever one fits.
-HELP_COMPACT = (
-    ("", (("1 - 6", "preset"), (" ← →", "clip"),
-          (" ↑ ↓", "speed"), ("F", "glow"),
-          ("F1", "help"), ("Esc", "quit"))),
-)
-HELP_LAYOUTS = ((HELP_FULL, "CAROZERRA — CONTROLS",
-                 "click anywhere or wait — F1 reopens"),
-                (HELP_COMPACT, "CONTROLS",
-                 "faceplate buttons work too · F1 reopens"))
-HELP_FS = 20.0    # row font size in faceplate units, scaled by fit()'s factor
-HELP_MS = 5000    # ~5s: two unhurried passes over a 13-row table, then gone
+HELP_FS = 20.0
 HELP_OEL = QColor(18, 224, 255)   # the OEL cyan the web player uses (#12e0ff)
 HELP_EDGE = QColor(18, 224, 255, 150)     # panel border
 HELP_HDR = QColor(18, 224, 255, 165)      # group headers, dimmed
@@ -327,14 +319,8 @@ class Stereo(QWidget):
         self.timer.timeout.connect(self._advance)
         self.timer.start(1000 // self.fps)
 
-        # a member single-shot QTimer rather than a bare QTimer.singleShot: it
-        # can be restarted/cancelled, so a stale callback can't hide an overlay
-        # the user just re-opened with F1
         self.help_on = False
-        self._help_timer = QTimer(self)
-        self._help_timer.setSingleShot(True)
-        self._help_timer.timeout.connect(self._hide_help)
-        self._show_help()                       # greet with the control map
+        self._help_scroll = 0.0
 
     # --- assets -------------------------------------------------------------
     @staticmethod
@@ -362,6 +348,23 @@ class Stereo(QWidget):
     def to_base(self, pos):
         fr, s = self.fit()
         return (pos.x() - fr.x()) / s, (pos.y() - fr.y()) / s
+
+    def _zoom_at(self, position, pointer, steps):
+        screen = QGuiApplication.screenAt(pointer.toPoint()) or self.screen()
+        bounds = screen.availableGeometry()
+        face, scale = self.fit()
+        minimum = max(self.minimumWidth() / BASE_W, self.minimumHeight() / BASE_H)
+        maximum = max(minimum, min(bounds.width() / BASE_W, bounds.height() / BASE_H))
+        target = min(max(scale * ZOOM_STEP ** max(-32, min(32, steps)), minimum), maximum)
+        width, height = round(BASE_W * target), round(BASE_H * target)
+        if width == self.width() and height == self.height():
+            return
+
+        u = min(1, max(0, (position.x() - face.x()) / face.width()))
+        v = min(1, max(0, (position.y() - face.y()) / face.height()))
+        x = max(bounds.left(), min(round(pointer.x() - u * width), bounds.right() + 1 - width))
+        y = max(bounds.top(), min(round(pointer.y() - v * height), bounds.bottom() + 1 - height))
+        self.setGeometry(x, y, width, height)
 
     # --- painting -----------------------------------------------------------
     def paintEvent(self, _):
@@ -474,11 +477,9 @@ class Stereo(QWidget):
         p.restore()
 
     # --- help overlay -------------------------------------------------------
-    def _help_layout(self, groups, title, foot, s):
-        """Measure the panel from the actual font metrics (not fixed fractions)
-        so it can never clip its own text. Row size tracks fit()'s scale, with
-        a 9px floor so it stays readable at the minimum window size."""
-        fs = max(9.0, HELP_FS * s)
+    def _help_layout(self, fr, s):
+        """Fit below the logo and reserve space to scroll the complete guide."""
+        fs = max(10.0, HELP_FS * s)
         f_row = QFont(self.font()); f_row.setPixelSize(int(round(fs)))
         f_key = QFont(f_row); f_key.setBold(True)
         f_ttl = QFont(f_key); f_ttl.setPixelSize(int(round(fs * 1.15)))
@@ -488,38 +489,42 @@ class Stereo(QWidget):
 
         pad, gkd, gcol, rowh = fs * 1.1, fs * 0.9, fs * 2.0, fs * 1.45
         cols, rows = [], 0
-        for name, items in groups:
+        for name, items in HELP_GROUPS:
             kw = max(mk.horizontalAdvance(k) for k, _ in items)
             dw = max(md.horizontalAdvance(d) for _, d in items)
             cols.append((name, items, kw,
                          max(kw + gkd + dw, mk.horizontalAdvance(name))))
             rows = max(rows, len(items))
-        hdr = rowh if any(c[0] for c in cols) else 0.0   # group headers?
+        title = "CAROZERRA — CONTROLS"
+        foot = "Pioneer logo or F1 to close · Scroll or PgUp/PgDn for more"
         inner_w = max(sum(c[3] for c in cols) + gcol * (len(cols) - 1),
                       mt.horizontalAdvance(title), mf.horizontalAdvance(foot))
-        inner_h = (mt.height() + fs * .6 + hdr + rows * rowh
-                   + fs * .6 + mf.height())
+        content_height = (rows + 1) * rowh
+        heading = pad + mt.height() + fs * .6
+        footer = pad + mf.height() + fs * .6
+        width = inner_w + 2 * pad
+        height = min(heading + content_height + footer, fr.height() * .65)
+        left = fr.center().x() - width / 2
+        top = fr.top() + fr.height() * .30
+        box = QRectF(left, top, width, height)
+        viewport = QRectF(left + pad, top + heading, inner_w, height - heading - footer)
+        max_scroll = max(0, content_height - viewport.height())
+        if not max_scroll:
+            foot = "Pioneer logo or F1 to close"
         return dict(fs=fs, row=f_row, key=f_key, ttl=f_ttl, ft=f_ft, md=md,
                     mt=mt, mf=mf, pad=pad, gkd=gkd, gcol=gcol, rowh=rowh,
-                    hdr=hdr, cols=cols, rows=rows, title=title, foot=foot,
-                    w=inner_w + 2 * pad, h=inner_h + 2 * pad)
+                    cols=cols, title=title, foot=foot, box=box,
+                    viewport=viewport, max_scroll=max_scroll)
 
     def _draw_help(self, p, fr, s):
         """Dark rounded panel over the faceplate listing every control."""
-        # take the first layout that fits with room to breathe. Height is the
-        # binding constraint (the font hits its 9px floor before the panel
-        # stops shrinking), so it gets the tighter budget — at .92 the full
-        # table technically "fits" a 543x175 window while looking edge-to-edge.
-        for groups, ttl, foot in HELP_LAYOUTS:                # full, then compact
-            L = self._help_layout(groups, ttl, foot, s)
-            if L["w"] <= .92 * self.width() and L["h"] <= .78 * self.height():
-                break                          # else fall through to compact
+        L = self._help_layout(fr, s)
 
         p.save()
         p.setOpacity(1.0)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        box = QRectF(fr.center().x() - L["w"] / 2, fr.center().y() - L["h"] / 2,
-                     L["w"], L["h"])
+        box = L["box"]
+        viewport = L["viewport"]
         path = QPainterPath(); path.addRoundedRect(box, L["fs"], L["fs"])
         p.fillPath(path, HELP_BG)
         pen = QPen(HELP_EDGE); pen.setWidthF(max(1.0, s * 1.6))
@@ -529,15 +534,17 @@ class Stereo(QWidget):
         y = box.y() + L["pad"]
         p.setFont(L["ttl"]); p.setPen(HELP_OEL)
         p.drawText(QPointF(x, y + L["mt"].ascent()), L["title"])
-        y += L["mt"].height() + L["fs"] * .6
+        p.save()
+        p.setClipRect(viewport)
+        scroll = min(self._help_scroll, L["max_scroll"])
+        y = viewport.top() - scroll
 
         gx = x
         for name, items, kw, gw in L["cols"]:
             ry = y
-            if L["hdr"]:
-                p.setFont(L["key"]); p.setPen(HELP_HDR)
-                p.drawText(QPointF(gx, ry + asc), name)
-                ry += L["hdr"]
+            p.setFont(L["key"]); p.setPen(HELP_HDR)
+            p.drawText(QPointF(gx, ry + asc), name)
+            ry += L["rowh"]
             for k, d in items:
                 p.setFont(L["key"]); p.setPen(HELP_OEL)
                 p.drawText(QPointF(gx, ry + asc), k)
@@ -546,21 +553,34 @@ class Stereo(QWidget):
                 ry += L["rowh"]
             gx += gw + L["gcol"]
 
-        y += L["hdr"] + L["rows"] * L["rowh"] + L["fs"] * .6
+        p.restore()
+        if L["max_scroll"]:
+            thumb = viewport.height() ** 2 / (viewport.height() + L["max_scroll"])
+            thumb_y = viewport.top() + (viewport.height() - thumb) * scroll / L["max_scroll"]
+            p.fillRect(QRectF(box.right() - L["pad"] / 2, thumb_y, 2, thumb), HELP_EDGE)
+
         p.setFont(L["ft"]); p.setPen(HELP_DIM)
-        p.drawText(QPointF(x, y + L["mf"].ascent()), L["foot"])
+        p.drawText(QPointF(x, box.bottom() - L["pad"] - L["mf"].descent()), L["foot"])
         p.restore()
 
     def _show_help(self):
         self.help_on = True
-        self._help_timer.start(HELP_MS)      # restarts the countdown if running
+        self._help_scroll = 0.0
         self.update()
 
     def _hide_help(self):
         if self.help_on:
             self.help_on = False
-            self._help_timer.stop()
             self.update()
+
+    def _toggle_help(self):
+        self._hide_help() if self.help_on else self._show_help()
+
+    def _scroll_help(self, steps):
+        layout = self._help_layout(*self.fit())
+        offset = min(self._help_scroll, layout["max_scroll"])
+        self._help_scroll = max(0, min(layout["max_scroll"], offset - steps * 3 * layout["rowh"]))
+        self.update()
 
     # --- animation ----------------------------------------------------------
     def _advance(self):
@@ -705,6 +725,9 @@ class Stereo(QWidget):
 
     def _hit(self, bx, by):
         """Map a faceplate-space point to a control action (pure, testable)."""
+        x, y, w, h = G["logo"]
+        if abs(bx - x * BASE_W) <= w * BASE_W and abs(by - y * BASE_H) <= h * BASE_H:
+            return ("help", None)
         lx, ly = G["lknob"][0] * BASE_W, G["lknob"][1] * BASE_H
         if math.hypot(bx - lx, by - ly) <= G["lknob_hit"] * BASE_W:
             return ("knob", None)
@@ -738,18 +761,20 @@ class Stereo(QWidget):
         return (None, None)
 
     def mousePressEvent(self, e):
-        # while the help panel is up ANY click only dismisses it — never also
-        # fires the control underneath (else "click to dismiss" could hit ESC)
-        if self.help_on:
-            self._hide_help(); return
         if e.button() != Qt.MouseButton.LeftButton:
+            return
+        kind, data = self._hit(*self.to_base(e.position()))
+        if kind == "help":
+            self._toggle_help()
+            return
+        if self.help_on:
+            if not self._help_layout(*self.fit())["box"].contains(e.position()):
+                self._hide_help()
             return
         mask = self._edges(e.position())
         if mask:
             self.windowHandle().startSystemResize(Qt.Edge(mask)); return
 
-        bx, by = self.to_base(e.position())
-        kind, data = self._hit(bx, by)
         if kind == "knob":
             self._sync_volume()
             if self.vol is None:
@@ -757,6 +782,7 @@ class Stereo(QWidget):
                 return
             self._drag_knob = True
             lx, ly = G["lknob"][0] * BASE_W, G["lknob"][1] * BASE_H
+            bx, by = self.to_base(e.position())
             self._drag_ang = math.degrees(math.atan2(by - ly, bx - lx))
             self._drag_vol = self.vol
         elif kind == "clip":   self._set_clip(self.clip + data)
@@ -782,6 +808,8 @@ class Stereo(QWidget):
             tooltip = f"{data + 1} · {THEMES[data]} · {len(self.themes[data])} clips" if kind == "preset" else ""
             if kind == "display":
                 tooltip = "Toggle track title" if data == "title" else "Toggle live spectrum"
+            elif kind == "help":
+                tooltip = "Show or hide controls (F1)"
             if tooltip != self.toolTip():
                 self.setToolTip(tooltip)
 
@@ -789,17 +817,34 @@ class Stereo(QWidget):
         self._drag_knob = False
 
     def wheelEvent(self, e):
-        self._hide_help()
+        angle = e.angleDelta().y()
+        steps = angle / 120 if angle else e.pixelDelta().y() / 80
+        if not steps:
+            e.ignore()
+            return
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._zoom_at(e.position(), e.globalPosition(), steps)
+            e.accept()
+            return
+        if self.help_on:
+            self._scroll_help(steps)
+            e.accept()
+            return
+
         self._sync_volume()
         if self.vol is None:
             self._show_status("System volume unavailable")
-        elif e.angleDelta().y():
-            self._set_vol(self.vol + (3 if e.angleDelta().y() > 0 else -3))
+        else:
+            self._set_vol(self.vol + (3 if steps > 0 else -3))
 
     def keyPressEvent(self, e):
         k = e.key()
-        if k == Qt.Key.Key_F1:          # toggle, so it never feels stuck
-            self._show_help() if not self.help_on else self._hide_help()
+        if k == Qt.Key.Key_F1:
+            if not e.isAutoRepeat():
+                self._toggle_help()
+            return
+        if self.help_on and k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            self._scroll_help(1 if k == Qt.Key.Key_PageUp else -1)
             return
         # Esc closes the overlay before it quits: dismissing a popup with Esc is
         # the near-universal instinct, and the costs are lopsided — an extra
