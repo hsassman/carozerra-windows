@@ -2,9 +2,8 @@
 import json
 import secrets
 import re
-from time import monotonic
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 
 from pathlib import Path
 
@@ -34,7 +33,7 @@ def start(key, command):
             elif self.path == "/faceplate":
                 self.reply(200, (ROOT / "web" / "pioneer.webp").read_bytes(), "image/webp")
             elif self.path == "/frame" and self.authorized():
-                self.server.frame_until = monotonic() + 1
+                self.server.frame_requested.set()
                 self.reply(200 if self.server.frame else 204, self.server.frame, "image/jpeg")
             elif self.path == "/state" and self.authorized():
                 self.reply(200, json.dumps(self.server.state).encode(), "application/json")
@@ -54,7 +53,7 @@ def start(key, command):
             self.reply(202)
 
     server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
-    server.frame_until = 0
+    server.frame_requested = Event()
     server.frame = b""
     server.state = {"title": "", "volume": None}
     Thread(target=server.serve_forever, daemon=True).start()

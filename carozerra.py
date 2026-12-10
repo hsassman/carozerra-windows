@@ -402,14 +402,15 @@ class Stereo(QWidget):
             self._next_title_query = 0
             self._remote_timer = QTimer(self)
             self._remote_timer.timeout.connect(self._publish_remote)
-            self._remote_timer.start(100)
+            self._remote_timer.start(60)
         QMessageBox.information(self, "Phone remote", "Pairing key: " + key +
                                 "\nRun tailscale serve --bg 8765 and open its HTTPS address on your phone.")
 
     def _publish_remote(self):
         if self._display_mode != "title":
             self._refresh_title()
-        if monotonic() < self._remote.frame_until:
+        if self._remote.frame_requested.is_set():
+            self._remote.frame_requested.clear()
             from PyQt6.QtCore import QBuffer, QIODevice
             image = QImage(960, round(960 * BASE_H / BASE_W), QImage.Format.Format_RGB32)
             image.fill(QColor("#101113"))
@@ -418,7 +419,7 @@ class Stereo(QWidget):
             painter.end()
             buffer = QBuffer()
             buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            image.save(buffer, "JPEG", 85)
+            image.save(buffer, "JPEG", 77)
             self._remote.frame = bytes(buffer.data())
         self._remote.state = {"title": self._track_title, "volume": self.vol}
 
