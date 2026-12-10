@@ -402,17 +402,47 @@ class Stereo(QWidget):
             self._next_title_query = 0
             self._remote_timer = QTimer(self)
             self._remote_timer.timeout.connect(self._publish_remote)
-            self._remote_timer.start(500)
+            self._remote_timer.start(60)
         QMessageBox.information(self, "Phone remote", "Pairing key: " + key +
                                 "\nRun tailscale serve --bg 8765 and open its HTTPS address on your phone.")
 
     def _publish_remote(self):
         if self._display_mode != "title":
             self._refresh_title()
+        if self._remote.frame_requested.is_set():
+            self._remote.frame_requested.clear()
+            from PyQt6.QtCore import QBuffer, QIODevice
+            image = QImage(960, round(960 * BASE_H / BASE_W), QImage.Format.Format_RGB32)
+            image.fill(QColor("#000000"))
+            painter = QPainter(image)
+            self._paint_faceplate(painter, QRectF(image.rect()), image.width() / BASE_W)
+            painter.end()
+            buffer = QBuffer()
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            image.save(buffer, "JPEG", 77)
+            self._remote.frame = bytes(buffer.data())
         self._remote.state = {"title": self._track_title, "volume": self.vol}
 
     def _remote_action(self, action):
-        if action.startswith("volume/"):
+        if action.startswith("touch/"):
+            _, x, y, delta = action.split("/")
+            kind, value = self._hit(int(x) * BASE_W / 1000, int(y) * BASE_H / 1000)
+            if kind == "knob" and self.vol is not None:
+                self._set_vol(self.vol + int(delta))
+            elif kind == "media":
+                self._media(value)
+            elif kind == "preset":
+                self._select_theme(value)
+            elif kind == "fps":
+                self._set_fps(self.fps + value)
+            elif kind == "display":
+                self._toggle_display(value)
+            elif kind == "help":
+                self._toggle_help()
+            elif kind == "glow":
+                self.glow = not self.glow
+            self.update()
+        elif action.startswith("volume/"):
             self._set_vol(int(action.split("/")[1]))
         else:
             self._media(action)
@@ -684,6 +714,9 @@ class Stereo(QWidget):
             return
         fr, s = self.fit()
         p = QPainter(self)
+        self._paint_faceplate(p, fr, s)
+
+    def _paint_faceplate(self, p, fr, s):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         p.drawPixmap(fr, self.face, QRectF(self.face.rect()))

@@ -1,10 +1,10 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Carozerra Remote</title>
 <style>
-*{box-sizing:border-box}html{color-scheme:dark;background:#101113}body{margin:0 auto;padding:clamp(20px,6vw,40px);max-width:540px;color:#ebecee;font:16px system-ui,sans-serif}
+*{box-sizing:border-box}html{color-scheme:dark;background:#000000}body{margin:0 auto;padding:clamp(20px,6vw,40px);max-width:540px;color:#ebecee;font:16px system-ui,sans-serif}
 header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #44474b}
 h1{font-size:24px;font-style:italic;letter-spacing:-1px}header small,label,.legend{color:#a8b1b4;font:700 12px monospace;letter-spacing:.12em;text-transform:uppercase}
 .art{height:clamp(100px,33vw,155px);background:url(/faceplate) center/100% auto no-repeat}
@@ -14,14 +14,19 @@ button{border:1px solid #555d61;border-radius:7px;min-height:48px;background:lin
 button:disabled{opacity:.55}.connect{display:block;width:100%;margin-top:18px;background:#a0efe1;color:#102321}.screen{padding:16px;border:3px solid #0a0b0c;border-radius:6px;background:radial-gradient(#26302e .65px,transparent 1px) 0 0/3px 3px,#030807}
 #title{color:#b6ffed;font:bold 24px monospace;text-shadow:0 0 7px #68e5be88;overflow-wrap:anywhere;margin:10px 0 0}
 fieldset{padding:0;margin:18px 0 0;border:0}.transport{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:8px}.volume{display:flex;justify-content:space-between;margin-top:22px}input[type=range]{width:100%;height:44px;accent-color:#9ee8da}#message{min-height:1.5em}
+#player{padding:0;border:0;background:none;box-shadow:none}
+body:has(#player:not([hidden])){max-width:none;margin:0;padding:0}
+body:has(#player:not([hidden])) :is(header,.art){display:none}
+#player:not([hidden]){position:fixed;inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);container-type:size;display:grid;place-items:center}
+#face{position:absolute;display:block;width:min(100cqw,309.94cqh);aspect-ratio:1559/503;touch-action:none;user-select:none;-webkit-touch-callout:none}
+@container (orientation:portrait){#face{width:min(100cqh,309.94cqw);transform:rotate(90deg)}}
+body:has(#player:not([hidden])) #message:not(:empty){position:fixed;bottom:env(safe-area-inset-bottom);background:#000000;padding:.5em}
 </style>
 <header><h1>Carozerra</h1><small>PC remote</small></header><div class="art" aria-hidden="true"></div>
 <form id="pair"><h2>Pair with your PC</h2><p>Press F5 on the stereo to see your pairing key.</p>
 <label for="key">Pairing key</label><input id="key" required type="password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
 <label><input type="checkbox" id="show"> Show key</label><button class="connect">Connect</button></form>
-<section id="player" hidden><div class="screen"><span class="legend">Now playing</span><div id="title"></div></div>
-<fieldset id="controls"><div class="transport"><button data-action="previous" aria-label="Previous track">◀◀</button><button data-action="play_pause">Play / Pause</button><button data-action="next" aria-label="Next track">▶▶</button></div>
-<label class="volume" for="vol">PC volume <output id="level"></output></label><input id="vol" type="range" min="0" max="100"></fieldset></section>
+<section id="player" hidden aria-label="Live Pioneer faceplate"><img id="face" alt="Interactive Pioneer stereo. Drag the left knob vertically for volume. Tap MODE for the track title." draggable="false"></section>
 <p role="status" id="message"></p>
 <script>
 const el=id=>document.getElementById(id);
@@ -32,7 +37,7 @@ async function request(path,method='GET'){
  try{return await fetch(path,{method,headers:{Authorization:'Bearer '+token},signal:controller.signal})}
  finally{clearTimeout(timer)}
 }
-function offline(){el('message').textContent='PC unavailable. Check Tailscale and the widget.';el('controls').disabled=true}
+function offline(){el('message').textContent='PC unavailable. Check Tailscale and the widget.';el('face').style.opacity='.6'}
 async function refresh(){
  if(busy||!token)return;
  busy=true;el('pair').querySelector('button').disabled=true;
@@ -46,19 +51,42 @@ async function refresh(){
   if(!r.ok)throw Error();
   const s=await r.json();
   try{localStorage.setItem('pair',token)}catch{}
-  el('pair').hidden=true;el('player').hidden=false;el('controls').disabled=false;
-  el('title').textContent=s.title||'No track reported';
-  if(document.activeElement!==el('vol') && s.volume!=null)el('vol').value=s.volume;
-  el('vol').disabled=s.volume==null;
-  el('level').textContent=s.volume==null?'Unavailable':el('vol').value+'%';
+  el('pair').hidden=true;el('player').hidden=false;el('face').style.opacity='1';
   el('message').textContent='';
  }catch{offline()}finally{busy=false;el('pair').querySelector('button').disabled=false}
 }
 el('pair').onsubmit=e=>{e.preventDefault();if(busy)return;token=el('key').value.trim();el('message').textContent='Connecting…';refresh()};
 el('show').onchange=e=>el('key').type=e.target.checked?'text':'password';
 async function send(action){try{if(!(await request('/control/'+action,'POST')).ok)throw Error()}catch{offline()}}
-el('controls').onclick=e=>{if(e.target.dataset.action)send(e.target.dataset.action)};
-el('vol').oninput=e=>el('level').textContent=e.target.value+'%';
-el('vol').onchange=e=>{send('volume/'+e.target.value);e.target.blur()};
+let point=null, frameUrl='';
+const face=el('face');
+face.onpointerdown=e=>{
+ const box=face.getBoundingClientRect();
+ const rotated=getComputedStyle(face).transform!=='none';
+ const u=(e.clientX-box.left)/box.width, v=(e.clientY-box.top)/box.height;
+ point=[Math.round(1000*(rotated?v:u)),Math.round(1000*(rotated?1-u:v)),rotated?-e.clientX:e.clientY,rotated];
+ face.setPointerCapture(e.pointerId);
+};
+face.onpointercancel=()=>point=null;
+face.onpointerup=e=>{
+ if(!point)return;
+ const [x,y,start,rotated]=point;point=null;
+ send('touch/'+x+'/'+y+'/'+Math.max(-100,Math.min(100,Math.round((start-(rotated?-e.clientX:e.clientY))/2))));
+};
+async function frame(){
+ const started=performance.now();
+ let interval=500;
+ try{
+  if(!document.hidden && !el('player').hidden){
+   const r=await request('/frame');
+   interval=65;
+   if(r.status===200){
+    const next=URL.createObjectURL(await r.blob());
+    face.src=next;if(frameUrl)URL.revokeObjectURL(frameUrl);frameUrl=next;
+   }
+  }
+ }catch{offline()}finally{setTimeout(frame,Math.max(5,interval-(performance.now()-started)))}
+}
+frame();
 window.onpageshow=refresh;setInterval(()=>{if(!document.hidden && el('pair').hidden)refresh()},2000);
 </script></html>
