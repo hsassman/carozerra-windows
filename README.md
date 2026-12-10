@@ -398,3 +398,15 @@ carozerra/
 ```
 
 </details>
+
+### Control Windows playback from an iPhone
+
+Open the Windows widget and press **F5** to start the phone remote and see its pairing key. Install Tailscale on the PC and iPhone and sign both devices into the same private network. On the PC run:
+
+```powershell
+tailscale serve --bg 8765
+```
+
+Open the HTTPS address printed by Tailscale in Safari. Choose **Share → Add to Home Screen**, open the new icon, enter the pairing key, then tap outside the field. The display refreshes the Windows media title every few seconds. Previous, play/pause and next use Windows media controls. Volume changes the PC's default output. Players must publish media information to Windows for titles to appear.
+
+Keep the PC awake and the widget running. Press F5 once after each widget restart. The Windows user account and phone browser remember the pairing key. Closing the widget stops the bridge. The bridge listens on PC loopback only. Tailscale Serve supplies private HTTPS access without router port forwarding or a Vercel deployment.
