@@ -1,0 +1,64 @@
+﻿<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Carozerra Remote</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;background:#101113}body{margin:0 auto;padding:clamp(20px,6vw,40px);max-width:540px;color:#ebecee;font:16px system-ui,sans-serif}
+header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #44474b}
+h1{font-size:24px;font-style:italic;letter-spacing:-1px}header small,label,.legend{color:#a8b1b4;font:700 12px monospace;letter-spacing:.12em;text-transform:uppercase}
+.art{height:clamp(100px,33vw,155px);background:url(/faceplate) center/100% auto no-repeat}
+section,form{border:1px solid #494c50;border-radius:14px;background:linear-gradient(155deg,#26292c,#191b1d);padding:22px;box-shadow:0 8px 20px #0005}
+h2{margin:0 0 8px}p{color:#c9cfd1;line-height:1.5}input,button{font:inherit}input[type=password],input[type=text]{width:100%;margin:8px 0;padding:14px;border:1px solid #677073;background:#0b0e0f;border-radius:6px}
+button{border:1px solid #555d61;border-radius:7px;min-height:48px;background:linear-gradient(#42484b,#222629);color:white;font-weight:650}
+button:disabled{opacity:.55}.connect{display:block;width:100%;margin-top:18px;background:#a0efe1;color:#102321}.screen{padding:16px;border:3px solid #0a0b0c;border-radius:6px;background:radial-gradient(#26302e .65px,transparent 1px) 0 0/3px 3px,#030807}
+#title{color:#b6ffed;font:bold 24px monospace;text-shadow:0 0 7px #68e5be88;overflow-wrap:anywhere;margin:10px 0 0}
+fieldset{padding:0;margin:18px 0 0;border:0}.transport{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:8px}.volume{display:flex;justify-content:space-between;margin-top:22px}input[type=range]{width:100%;height:44px;accent-color:#9ee8da}#message{min-height:1.5em}
+</style>
+<header><h1>Carozerra</h1><small>PC remote</small></header><div class="art" aria-hidden="true"></div>
+<form id="pair"><h2>Pair with your PC</h2><p>Press F5 on the stereo to see your pairing key.</p>
+<label for="key">Pairing key</label><input id="key" required type="password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
+<label><input type="checkbox" id="show"> Show key</label><button class="connect">Connect</button></form>
+<section id="player" hidden><div class="screen"><span class="legend">Now playing</span><div id="title"></div></div>
+<fieldset id="controls"><div class="transport"><button data-action="previous" aria-label="Previous track">◀◀</button><button data-action="play_pause">Play / Pause</button><button data-action="next" aria-label="Next track">▶▶</button></div>
+<label class="volume" for="vol">PC volume <output id="level"></output></label><input id="vol" type="range" min="0" max="100"></fieldset></section>
+<p role="status" id="message"></p>
+<script>
+const el=id=>document.getElementById(id);
+let token='',busy=false;
+try{token=localStorage.getItem('pair')||''}catch{}
+async function request(path,method='GET'){
+ const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
+ try{return await fetch(path,{method,headers:{Authorization:'Bearer '+token},signal:controller.signal})}
+ finally{clearTimeout(timer)}
+}
+function offline(){el('message').textContent='PC unavailable. Check Tailscale and the widget.';el('controls').disabled=true}
+async function refresh(){
+ if(busy||!token)return;
+ busy=true;el('pair').querySelector('button').disabled=true;
+ try{
+  const r=await request('/state');
+  if(r.status===403){
+   token='';try{localStorage.removeItem('pair')}catch{}
+   el('player').hidden=true;el('pair').hidden=false;
+   el('message').textContent='Key did not match. Check the key shown by F5.';return;
+  }
+  if(!r.ok)throw Error();
+  const s=await r.json();
+  try{localStorage.setItem('pair',token)}catch{}
+  el('pair').hidden=true;el('player').hidden=false;el('controls').disabled=false;
+  el('title').textContent=s.title||'No track reported';
+  if(document.activeElement!==el('vol') && s.volume!=null)el('vol').value=s.volume;
+  el('vol').disabled=s.volume==null;
+  el('level').textContent=s.volume==null?'Unavailable':el('vol').value+'%';
+  el('message').textContent='';
+ }catch{offline()}finally{busy=false;el('pair').querySelector('button').disabled=false}
+}
+el('pair').onsubmit=e=>{e.preventDefault();if(busy)return;token=el('key').value.trim();el('message').textContent='Connecting…';refresh()};
+el('show').onchange=e=>el('key').type=e.target.checked?'text':'password';
+async function send(action){try{if(!(await request('/control/'+action,'POST')).ok)throw Error()}catch{offline()}}
+el('controls').onclick=e=>{if(e.target.dataset.action)send(e.target.dataset.action)};
+el('vol').oninput=e=>el('level').textContent=e.target.value+'%';
+el('vol').onchange=e=>{send('volume/'+e.target.value);e.target.blur()};
+window.onpageshow=refresh;setInterval(()=>{if(!document.hidden && el('pair').hidden)refresh()},2000);
+</script></html>
