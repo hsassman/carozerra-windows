@@ -30,8 +30,8 @@ body:has(#player:not([hidden])) #message:not(:empty){position:fixed;bottom:env(s
 <p role="status" id="message"></p>
 <script>
 const el=id=>document.getElementById(id);
-let token='',busy=false;
-try{token=localStorage.getItem('pair')||''}catch{}
+let token='',busy=false,stored=false;
+try{token=localStorage.getItem('pair')||'';stored=Boolean(token)}catch{}
 async function request(path,method='GET'){
  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
  try{return await fetch(path,{method,headers:{Authorization:'Bearer '+token},signal:controller.signal})}
@@ -44,32 +44,34 @@ async function refresh(){
  try{
   const r=await request('/state');
   if(r.status===403){
-   token='';try{localStorage.removeItem('pair')}catch{}
+   token='';stored=false;try{localStorage.removeItem('pair')}catch{}
    el('player').hidden=true;el('pair').hidden=false;
    el('message').textContent='Key did not match. Check the key shown by F5.';return;
   }
   if(!r.ok)throw Error();
-  const s=await r.json();
+  await r.json();
+  stored=true;
   try{localStorage.setItem('pair',token)}catch{}
   el('pair').hidden=true;el('player').hidden=false;el('face').style.opacity='1';
   el('message').textContent='';
  }catch{offline()}finally{busy=false;el('pair').querySelector('button').disabled=false}
 }
-el('pair').onsubmit=e=>{e.preventDefault();if(busy)return;token=el('key').value.trim();el('message').textContent='Connecting…';refresh()};
+el('pair').onsubmit=e=>{e.preventDefault();if(busy)return;token=el('key').value.trim();stored=false;if(!token){el('message').textContent='Enter your pairing key.';el('key').focus();return}el('message').textContent='Connecting…';refresh()};
 el('show').onchange=e=>el('key').type=e.target.checked?'text':'password';
 async function send(action){try{if(!(await request('/control/'+action,'POST')).ok)throw Error()}catch{offline()}}
 let point=null, frameUrl='';
 const face=el('face');
 face.onpointerdown=e=>{
+ if(!e.isPrimary || e.button!==0)return;
  const box=face.getBoundingClientRect();
  const rotated=getComputedStyle(face).transform!=='none';
  const u=(e.clientX-box.left)/box.width, v=(e.clientY-box.top)/box.height;
  point=[Math.round(1000*(rotated?v:u)),Math.round(1000*(rotated?1-u:v)),rotated?-e.clientX:e.clientY,rotated];
  face.setPointerCapture(e.pointerId);
 };
-face.onpointercancel=()=>point=null;
+face.onpointercancel=e=>{if(e.isPrimary)point=null};
 face.onpointerup=e=>{
- if(!point)return;
+ if(!e.isPrimary || !point)return;
  const [x,y,start,rotated]=point;point=null;
  send('touch/'+x+'/'+y+'/'+Math.max(-100,Math.min(100,Math.round((start-(rotated?-e.clientX:e.clientY))/2))));
 };
@@ -88,5 +90,5 @@ async function frame(){
  }catch{offline()}finally{setTimeout(frame,Math.max(5,interval-(performance.now()-started)))}
 }
 frame();
-window.onpageshow=refresh;setInterval(()=>{if(!document.hidden && el('pair').hidden)refresh()},2000);
+window.onpageshow=refresh;setInterval(()=>{if(!document.hidden && stored)refresh()},2000);
 </script></html>
