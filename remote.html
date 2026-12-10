@@ -4,7 +4,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Carozerra Remote</title>
 <style>
-*{box-sizing:border-box}html{color-scheme:dark;background:#101113}body{margin:0 auto;padding:clamp(20px,6vw,40px);max-width:540px;color:#ebecee;font:16px system-ui,sans-serif}
+*{box-sizing:border-box}html{color-scheme:dark;background:#000000}body{margin:0 auto;padding:clamp(20px,6vw,40px);max-width:540px;color:#ebecee;font:16px system-ui,sans-serif}
 header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #44474b}
 h1{font-size:24px;font-style:italic;letter-spacing:-1px}header small,label,.legend{color:#a8b1b4;font:700 12px monospace;letter-spacing:.12em;text-transform:uppercase}
 .art{height:clamp(100px,33vw,155px);background:url(/faceplate) center/100% auto no-repeat}
@@ -20,7 +20,7 @@ body:has(#player:not([hidden])) :is(header,.art){display:none}
 #player:not([hidden]){position:fixed;inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);container-type:size;display:grid;place-items:center}
 #face{position:absolute;display:block;width:min(100cqw,309.94cqh);aspect-ratio:1559/503;touch-action:none;user-select:none;-webkit-touch-callout:none}
 @container (orientation:portrait){#face{width:min(100cqh,309.94cqw);transform:rotate(90deg)}}
-body:has(#player:not([hidden])) #message:not(:empty){position:fixed;bottom:env(safe-area-inset-bottom);background:#101113;padding:.5em}
+body:has(#player:not([hidden])) #message:not(:empty){position:fixed;bottom:env(safe-area-inset-bottom);background:#000000;padding:.5em}
 </style>
 <header><h1>Carozerra</h1><small>PC remote</small></header><div class="art" aria-hidden="true"></div>
 <form id="pair"><h2>Pair with your PC</h2><p>Press F5 on the stereo to see your pairing key.</p>

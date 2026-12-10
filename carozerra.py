@@ -413,7 +413,7 @@ class Stereo(QWidget):
             self._remote.frame_requested.clear()
             from PyQt6.QtCore import QBuffer, QIODevice
             image = QImage(960, round(960 * BASE_H / BASE_W), QImage.Format.Format_RGB32)
-            image.fill(QColor("#101113"))
+            image.fill(QColor("#000000"))
             painter = QPainter(image)
             self._paint_faceplate(painter, QRectF(image.rect()), image.width() / BASE_W)
             painter.end()
