@@ -13,8 +13,6 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
 # (source, dest-dir-inside-bundle) -- unpacked at run time under sys._MEIPASS,
 # which carozerra.py's APP_DIR picks up.
 datas = [
-    (os.path.join(ROOT, "remote.html"), "."),
-    (os.path.join(ROOT, "web", "pioneer.webp"), "web"),
     (os.path.join(ROOT, "assets", "pioneer.png"), "assets"),
     (os.path.join(ROOT, "assets", "clips", "*.lkd"), os.path.join("assets", "clips")),
 ]
