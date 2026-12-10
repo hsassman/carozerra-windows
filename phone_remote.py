@@ -1,6 +1,8 @@
 """Private media remote served through Tailscale Serve."""
 import json
 import secrets
+import re
+from time import monotonic
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
@@ -31,6 +33,9 @@ def start(key, command):
                 self.reply(200, (ROOT / "remote.html").read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/faceplate":
                 self.reply(200, (ROOT / "web" / "pioneer.webp").read_bytes(), "image/webp")
+            elif self.path == "/frame" and self.authorized():
+                self.server.frame_until = monotonic() + 1
+                self.reply(200 if self.server.frame else 204, self.server.frame, "image/jpeg")
             elif self.path == "/state" and self.authorized():
                 self.reply(200, json.dumps(self.server.state).encode(), "application/json")
             else:
@@ -42,12 +47,15 @@ def start(key, command):
             prefix = "/control/"
             action = self.path.removeprefix(prefix)
             valid = {"previous", "next", "play_pause"} | {f"volume/{n}" for n in range(101)}
-            if not self.path.startswith(prefix) or action not in valid:
+            if not self.path.startswith(prefix) or not (action in valid or
+                    re.fullmatch(r"touch/(?:[0-9]{1,3}|1000)/(?:[0-9]{1,3}|1000)/-?(?:[0-9]{1,2}|100)", action)):
                 return self.reply(400)
             command(action)
             self.reply(202)
 
     server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
+    server.frame_until = 0
+    server.frame = b""
     server.state = {"title": "", "volume": None}
     Thread(target=server.serve_forever, daemon=True).start()
     return server
