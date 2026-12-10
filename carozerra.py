@@ -198,6 +198,7 @@ HELP_GROUPS = (
                        ("T / E", "track title / spectrum"),
                        ("F2", "toggle always-on-top overlay"),
                        ("F4", "change global shortcut"),
+                       ("F5", "enable phone remote / show pairing key"),
                        ("GLOBAL", "show / hide: " + DEFAULT_HOTKEY)) if WINDOWS else ())),
                    ("F1", "toggle this guide"),
                    ("Esc", "close guide / quit"))),
@@ -382,6 +383,40 @@ def make_oel_text(text):
 
 
 class Stereo(QWidget):
+    from PyQt6.QtCore import pyqtSignal
+    remote_command = pyqtSignal(str)
+
+    def enable_remote(self):
+        import secrets
+        from phone_remote import start
+        from PyQt6.QtWidgets import QMessageBox
+        key = self.settings.value("phoneKey") or secrets.token_urlsafe(15)
+        if not hasattr(self, "_remote"):
+            try:
+                self._remote = start(key, self.remote_command.emit)
+            except OSError as exc:
+                QMessageBox.warning(self, "Phone remote", str(exc))
+                return
+            self.settings.setValue("phoneKey", key)
+            self.remote_command.connect(self._remote_action)
+            self._next_title_query = 0
+            self._remote_timer = QTimer(self)
+            self._remote_timer.timeout.connect(self._publish_remote)
+            self._remote_timer.start(500)
+        QMessageBox.information(self, "Phone remote", "Pairing key: " + key +
+                                "\nRun tailscale serve --bg 8765 and open its HTTPS address on your phone.")
+
+    def _publish_remote(self):
+        if self._display_mode != "title":
+            self._refresh_title()
+        self._remote.state = {"title": self._track_title, "volume": self.vol}
+
+    def _remote_action(self, action):
+        if action.startswith("volume/"):
+            self._set_vol(int(action.split("/")[1]))
+        else:
+            self._media(action)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Carozerra")
@@ -1023,6 +1058,10 @@ class Stereo(QWidget):
         self._geometry_save_timer.stop()
         self._save_window_geometry()
         if WINDOWS:
+            if hasattr(self, "_remote"):
+                self._remote_timer.stop()
+                self._remote.shutdown()
+                self._remote.server_close()
             self._display_timer.stop()
             if self._spectrum is not None:
                 self._spectrum.close(wait=True)
@@ -1179,6 +1218,9 @@ class Stereo(QWidget):
         k = e.key()
         if k == Qt.Key.Key_F2 and not e.isAutoRepeat():
             self._set_overlay(not self._overlay_enabled)
+            return
+        if WINDOWS and k == Qt.Key.Key_F5 and not e.isAutoRepeat():
+            self.enable_remote()
             return
         if k == Qt.Key.Key_F1:
             if not e.isAutoRepeat():
