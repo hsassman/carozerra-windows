@@ -211,6 +211,10 @@ On Windows, the volume knob controls the default audio output. The navigation kn
 - Press the bottom-right MODE button or T to toggle the looping track title.
 - Press the left EQ button or E to toggle the live spectrum from the default Windows playback device. The spectrum uses speaker output, without microphone access or saving audio.
 - FUNC toggles glow for animations, the title, and the spectrum.
+- Press F2 to keep the widget above other windows as a game overlay. Press F2 again to return it to normal z-order.
+- Press Ctrl+Alt+Space from anywhere to show or hide Carozerra without switching away from a game. This global shortcut can be unavailable if another app has registered it.
+
+The overlay works over ordinary windows and borderless/windowed games. Exclusive full-screen games can prevent desktop overlays from appearing; switch the game to borderless windowed mode in that case. The widget does not capture mouse clicks outside its own window.
 
 The beta executable is unsigned and includes Qt and the bundled animation library. Use a shortcut to dist/carozerra.exe to reopen a local build.
 

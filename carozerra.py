@@ -44,7 +44,7 @@ from pathlib import Path
 from time import monotonic
 
 from PIL import Image, ImageChops, ImageFilter
-from PyQt6.QtCore import Qt, QRectF, QTimer, QPointF
+from PyQt6.QtCore import Qt, QRectF, QTimer, QPointF, QAbstractNativeEventFilter
 from PyQt6.QtGui import (QImage, QPixmap, QPainter, QColor, QPainterPath,
                          QGuiApplication, QFont, QFontMetricsF, QPen)
 from PyQt6.QtWidgets import QApplication, QWidget
@@ -53,6 +53,8 @@ from decode import decode_lkd
 
 WINDOWS = sys.platform == "win32"
 if WINDOWS:
+    import ctypes
+    from ctypes import wintypes
     from windows_media import read_media_title, read_volume, send_media_key, write_volume
     from windows_spectrum import BAND_COUNT, PlaybackSpectrum
 
@@ -142,6 +144,8 @@ HELP_GROUPS = (
                    ("1–6", "select / cycle theme"),
                    *((("Ctrl + ← / →", "prev / next track"),
                       ("T / E", "track title / spectrum")) if WINDOWS else ()),
+                   *(((("F2", "toggle game overlay"),
+                       ("Ctrl+Alt+Space", "show / hide from anywhere")) if WINDOWS else ())),
                    ("F1", "toggle this guide"),
                    ("Esc", "close guide / quit"))),
 )
@@ -162,6 +166,36 @@ OEL_BAR_CELL = (QColor(19, 134, 148), QColor(71, 190, 198))
 OEL_BAR_BRIGHT = (QColor(24, 171, 183), QColor(104, 220, 222))
 OEL_PEAK_CELL = (QColor(100, 203, 204), QColor(157, 244, 241))
 OEL_PEAK_BRIGHT = (QColor(130, 228, 222), QColor(196, 255, 248))
+WM_HOTKEY = 0x0312
+MOD_CONTROL, MOD_ALT, MOD_NOREPEAT = 0x0002, 0x0001, 0x4000
+HOTKEY_ID = 0xCA20
+VK_SPACE = 0x20
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x0001, 0x0002, 0x0010, 0x0040
+HWND_TOPMOST = wintypes.HWND(-1) if WINDOWS else None
+HWND_NOTOPMOST = wintypes.HWND(-2) if WINDOWS else None
+
+
+if WINDOWS:
+    class GlobalOverlayHotkey(QAbstractNativeEventFilter):
+        """Deliver Ctrl+Alt+Space even while another application has focus."""
+        def __init__(self, callback):
+            super().__init__()
+            self.callback = callback
+            self.registered = bool(ctypes.windll.user32.RegisterHotKey(
+                None, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE
+            ))
+
+        def nativeEventFilter(self, event_type, message):
+            if (self.registered and bytes(event_type) == b"windows_generic_MSG" and
+                    ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents.message == WM_HOTKEY):
+                QTimer.singleShot(0, self.callback)
+                return True, 0
+            return False, 0
+
+        def close(self):
+            if self.registered:
+                ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID)
+                self.registered = False
 
 # ---- system volume (PipeWire wpctl, fallback PulseAudio pactl) --------------
 _WPCTL = shutil.which("wpctl")
@@ -303,6 +337,7 @@ class Stereo(QWidget):
         self._title_bloom = None
         self._title_query = None
         self._spectrum = None
+        self._overlay_enabled = False
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.timeout.connect(self._clear_status)
@@ -311,6 +346,7 @@ class Stereo(QWidget):
             self._display_timer = QTimer(self)
             self._display_timer.setInterval(30)
             self._display_timer.timeout.connect(self._tick_display)
+            self._spectrum_last_tick = monotonic()
             self._volume_timer = QTimer(self)
             self._volume_timer.timeout.connect(self._sync_volume)
             self._volume_timer.start(750)
@@ -321,6 +357,25 @@ class Stereo(QWidget):
 
         self.help_on = False
         self._help_scroll = 0.0
+
+    def _set_overlay(self, enabled):
+        if not WINDOWS:
+            return
+        self._overlay_enabled = bool(enabled)
+        hwnd = wintypes.HWND(int(self.winId()))
+        ctypes.windll.user32.SetWindowPos(
+            hwnd, HWND_TOPMOST if self._overlay_enabled else HWND_NOTOPMOST,
+            0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        self._show_status("Game overlay on top" if enabled else "Game overlay off")
+
+    def _toggle_visibility_global(self):
+        if self.isVisible():
+            self.hide()
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            self.show()
+            self._set_overlay(True)
 
     # --- assets -------------------------------------------------------------
     @staticmethod
@@ -442,6 +497,16 @@ class Stereo(QWidget):
         if self.glow:
             painter.drawImage(x, y, self._title_bloom)
         painter.drawImage(x, y, strip)
+        # Faint phosphor raster and irregular lit-cell texture match the
+        # granular OEL finish of the spectrum and source animations.
+        for line_y in range(0, OEL_HEIGHT, DOT_PITCH * 2):
+            painter.fillRect(0, line_y, OEL_WIDTH, 1, QColor(0, 0, 0, 34))
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+        for cell_x in range(0, OEL_WIDTH, DOT_PITCH * 8):
+            grain = ((cell_x * 13) ^ int(self._title_started * 17)) & 3
+            painter.fillRect(cell_x, y + DOT_PITCH, 1,
+                             max(1, strip.height() - 2 * TITLE_BLOOM_PAD),
+                             QColor(18, 120 + grain * 12, 132 + grain * 12, 35))
         painter.end()
         return frame
 
@@ -670,6 +735,8 @@ class Stereo(QWidget):
         else:
             self._bars = [0.0] * BAND_COUNT
             self._bar_peaks = self._bars.copy()
+            self._peak_velocity = [0.0] * BAND_COUNT
+            self._spectrum_last_tick = monotonic()
             self._spectrum = PlaybackSpectrum()
         self._display_timer.start()
 
@@ -681,10 +748,24 @@ class Stereo(QWidget):
                 self._toggle_display("spectrum")
                 self._show_status("Windows audio output unavailable")
                 return
+            now = monotonic()
+            dt = max(.001, min(.08, now - self._spectrum_last_tick))
+            self._spectrum_last_tick = now
             for index, level in enumerate(self._spectrum.levels()):
-                bar = max(level, self._bars[index] - .075)
+                bar = max(level, self._bars[index] - .95 * dt)
                 self._bars[index] = bar
-                self._bar_peaks[index] = max(bar, self._bar_peaks[index] - .025)
+                peak = self._bar_peaks[index]
+                velocity = self._peak_velocity[index]
+                velocity -= (1.8 + .09 * ((index * 7) % 9)) * dt
+                peak += velocity * dt
+                if peak <= bar:
+                    peak = bar
+                    velocity = max(.12, abs(velocity) * (.18 + .025 * (index % 7)))
+                if bar > peak:
+                    peak = bar
+                    velocity = .35 + .11 * ((index * 11) % 8)
+                self._bar_peaks[index] = peak
+                self._peak_velocity[index] = velocity
         self.update()
 
     def _refresh_title(self):
@@ -712,6 +793,8 @@ class Stereo(QWidget):
             if self._spectrum is not None:
                 self._spectrum.close(wait=True)
             self._title_worker.shutdown(wait=False, cancel_futures=True)
+            if hasattr(self, "_global_hotkey"):
+                self._global_hotkey.close()
         super().closeEvent(event)
 
     # --- input --------------------------------------------------------------
@@ -839,6 +922,9 @@ class Stereo(QWidget):
 
     def keyPressEvent(self, e):
         k = e.key()
+        if k == Qt.Key.Key_F2 and not e.isAutoRepeat():
+            self._set_overlay(not self._overlay_enabled)
+            return
         if k == Qt.Key.Key_F1:
             if not e.isAutoRepeat():
                 self._toggle_help()
@@ -906,7 +992,13 @@ def main():
     if "--selftest" in argv:
         rest = [a for a in argv if a != "--selftest"]
         sys.exit(_selftest(rest[0] if rest else "selftest.png"))
-    w = Stereo(); w.show()
+    w = Stereo()
+    if WINDOWS:
+        w._global_hotkey = GlobalOverlayHotkey(w._toggle_visibility_global)
+        app.installNativeEventFilter(w._global_hotkey)
+        if not w._global_hotkey.registered:
+            w._show_status("Ctrl+Alt+Space is already in use")
+    w.show()
     sys.exit(app.exec())
 
 
