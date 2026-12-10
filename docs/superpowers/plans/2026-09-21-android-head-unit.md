@@ -228,7 +228,7 @@ Expected: creates `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`,
 `android/local.properties` (gitignored, machine-specific):
 
 ```properties
-sdk.dir=/home/yousuf/Android/Sdk
+sdk.dir=/path/to/Android/Sdk
 ```
 
 - [ ] **Step 6: Prove the toolchain by a real build**

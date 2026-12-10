@@ -27,6 +27,8 @@ OEL animations on the head-unit's blue screen. The stereo's own controls work:
   Esc              quit
   Ctrl+wheel       scale the widget around the pointer
   F1               toggle the control guide
+  F2 / F3 / F4      pin overlay / compact view / set global shortcut
+  Ctrl+Alt+Space   show or hide the Windows overlay from anywhere
 
 Native PyQt6 — reuses decode_lkd() from decode.py for decoding only.
 
@@ -44,10 +46,10 @@ from pathlib import Path
 from time import monotonic
 
 from PIL import Image, ImageChops, ImageFilter
-from PyQt6.QtCore import Qt, QRectF, QTimer, QPointF, QAbstractNativeEventFilter
+from PyQt6.QtCore import Qt, QRectF, QTimer, QPointF, QAbstractNativeEventFilter, QSettings
 from PyQt6.QtGui import (QImage, QPixmap, QPainter, QColor, QPainterPath,
-                         QGuiApplication, QFont, QFontMetricsF, QPen)
-from PyQt6.QtWidgets import QApplication, QWidget
+                         QGuiApplication, QFont, QFontMetricsF, QPen, QCursor)
+from PyQt6.QtWidgets import QApplication, QWidget, QInputDialog
 
 from decode import decode_lkd
 
@@ -97,6 +99,53 @@ def clip_library(directory):
         themes[clip_theme(path.name)].append(path)
     return themes
 
+
+def parse_global_hotkey(sequence):
+    """Convert a portable Ctrl+Alt+Key description to the Win32 hotkey pair."""
+    parts = [part.strip() for part in sequence.split("+") if part.strip()]
+    if len(parts) < 2:
+        raise ValueError("Include at least one modifier, for example Ctrl+Alt+Space")
+    modifiers = {"ctrl": MOD_CONTROL, "control": MOD_CONTROL,
+                 "alt": MOD_ALT, "shift": MOD_SHIFT, "win": MOD_WIN}
+    flags = 0
+    key = None
+    labels = []
+    for part in parts:
+        lower = part.casefold()
+        if lower in modifiers:
+            flag = modifiers[lower]
+            if flags & flag:
+                raise ValueError("A modifier can only appear once")
+            flags |= flag
+            labels.append({"ctrl": "Ctrl", "control": "Ctrl", "alt": "Alt",
+                           "shift": "Shift", "win": "Win"}[lower])
+        elif key is None:
+            if len(part) == 1 and part.isascii() and part.isalnum():
+                key = ord(part.upper())
+                labels.append(part.upper())
+            elif lower == "space":
+                key = 0x20; labels.append("Space")
+            elif lower.startswith("f") and lower[1:].isdigit() and 1 <= int(lower[1:]) <= 24:
+                key = 0x6F + int(lower[1:]); labels.append(f"F{int(lower[1:])}")
+            else:
+                named = {"insert": (0x2D, "Insert"), "delete": (0x2E, "Delete"),
+                         "home": (0x24, "Home"), "end": (0x23, "End"),
+                         "pageup": (0x21, "PageUp"), "pagedown": (0x22, "PageDown"),
+                         "up": (0x26, "Up"), "down": (0x28, "Down"),
+                         "left": (0x25, "Left"), "right": (0x27, "Right")}
+                if lower not in named:
+                    raise ValueError("Use a letter, number, Space, F1–F24, or navigation key")
+                key, label = named[lower]
+                labels.append(label)
+        else:
+            raise ValueError("Enter one key with one or more modifiers")
+    if key is None or flags == 0:
+        raise ValueError("Include a key and at least one modifier")
+    canonical = "+".join(labels)
+    if canonical in ("Alt+F4", "Win+L", "Ctrl+Alt+Delete", "Ctrl+Shift+Escape"):
+        raise ValueError("That shortcut is reserved by Windows")
+    return flags | MOD_NOREPEAT, key, canonical
+
 # geometry as fractions of the faceplate (so it scales with the window) —
 # recomputed for the cropped FACE_BBOX (was fractions of the full 1600x893 image)
 G = {
@@ -126,26 +175,30 @@ TITLE_BLOOM_PAD = 24
 
 # ---- control-map overlay ----------------------------------------------------
 # The faceplate controls and keyboard shortcuts share a scrollable guide.
+DEFAULT_HOTKEY = "Ctrl+Alt+Space"
 HELP_GROUPS = (
     ("FACEPLATE", (("PIONEER", "toggle this guide"),
-                   ("PRESETS 1–6", "select / cycle theme"),
-                   ("LEFT KNOB",   "drag / scroll = volume"),
-                   ("NAV ← →", "prev / next track" if WINDOWS else "prev / next clip"),
-                   ("NAV ↑ ↓", "animation speed"),
-                   *((("AUDIO", "play / pause"), ("MODE", "track title"),
-                      ("LEFT EQ", "live spectrum")) if WINDOWS else ()),
-                   ("FUNC",        "toggle retro glow"),
-                   ("ESC BUTTON",  "quit"),
-                   ("BODY / EDGE", "drag to move / resize"))),
+                   ("PRESETS 1–6", "choose a theme; press again to cycle its animations"),
+                   ("LEFT KNOB", "drag to set system volume; scroll for fine changes"),
+                   ("NAV ← →", "previous / next music track" if WINDOWS else "previous / next animation"),
+                   ("NAV ↑ ↓", "increase / decrease animation speed"),
+                   *(((("AUDIO", "play or pause the current music player"),
+                       ("MODE", "show or hide the scrolling track title"),
+                       ("LEFT EQ", "show or hide the live audio spectrum")) if WINDOWS else ())),
+                   ("FUNC", "toggle the phosphor glow effect"),
+                   ("ESC BUTTON", "close the app (Esc closes the guide first)"),
+                   ("BODY / EDGE", "drag the body to move; drag an edge to resize"))),
     ("SHORTCUTS", (("Ctrl + wheel", "scale around the pointer"),
-                   ("← / →", "prev / next clip"),
+                   ("← / →", "previous / next animation"),
                    ("↑ / ↓", "animation speed"),
-                   ("F",       "toggle retro glow"),
+                   ("F", "toggle retro glow"),
                    ("1–6", "select / cycle theme"),
-                   *((("Ctrl + ← / →", "prev / next track"),
-                      ("T / E", "track title / spectrum")) if WINDOWS else ()),
-                   *(((("F2", "toggle game overlay"),
-                       ("Ctrl+Alt+Space", "show / hide from anywhere")) if WINDOWS else ())),
+                   ("F3", "toggle compact display"),
+                   *(((("Ctrl + ← / →", "previous / next track"),
+                       ("T / E", "track title / spectrum"),
+                       ("F2", "toggle always-on-top overlay"),
+                       ("F4", "change global shortcut"),
+                       ("GLOBAL", "show / hide: " + DEFAULT_HOTKEY)) if WINDOWS else ())),
                    ("F1", "toggle this guide"),
                    ("Esc", "close guide / quit"))),
 )
@@ -168,6 +221,7 @@ OEL_PEAK_CELL = (QColor(100, 203, 204), QColor(157, 244, 241))
 OEL_PEAK_BRIGHT = (QColor(130, 228, 222), QColor(196, 255, 248))
 WM_HOTKEY = 0x0312
 MOD_CONTROL, MOD_ALT, MOD_NOREPEAT = 0x0002, 0x0001, 0x4000
+MOD_SHIFT, MOD_WIN = 0x0004, 0x0008
 HOTKEY_ID = 0xCA20
 VK_SPACE = 0x20
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x0001, 0x0002, 0x0010, 0x0040
@@ -178,19 +232,42 @@ HWND_NOTOPMOST = wintypes.HWND(-2) if WINDOWS else None
 if WINDOWS:
     class GlobalOverlayHotkey(QAbstractNativeEventFilter):
         """Deliver Ctrl+Alt+Space even while another application has focus."""
-        def __init__(self, callback):
+        def __init__(self, callback, sequence=DEFAULT_HOTKEY):
             super().__init__()
             self.callback = callback
-            self.registered = bool(ctypes.windll.user32.RegisterHotKey(
-                None, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE
-            ))
+            self.sequence = DEFAULT_HOTKEY
+            self.registered = False
+            self.set_sequence(sequence)
 
         def nativeEventFilter(self, event_type, message):
-            if (self.registered and bytes(event_type) == b"windows_generic_MSG" and
-                    ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents.message == WM_HOTKEY):
+            if not self.registered or bytes(event_type) != b"windows_generic_MSG":
+                return False, 0
+            msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+            if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
                 QTimer.singleShot(0, self.callback)
                 return True, 0
             return False, 0
+
+        def set_sequence(self, sequence):
+            try:
+                modifiers, key, canonical = parse_global_hotkey(sequence)
+            except ValueError:
+                return False
+            user32 = ctypes.windll.user32
+            was_registered = self.registered
+            if was_registered:
+                user32.UnregisterHotKey(None, HOTKEY_ID)
+                self.registered = False
+            registered = bool(user32.RegisterHotKey(None, HOTKEY_ID, modifiers, key))
+            if not registered and was_registered:
+                old_modifiers, old_key, _ = parse_global_hotkey(self.sequence)
+                self.registered = bool(user32.RegisterHotKey(
+                    None, HOTKEY_ID, old_modifiers, old_key
+                ))
+            elif registered:
+                self.sequence = canonical
+                self.registered = True
+            return registered
 
         def close(self):
             if self.registered:
@@ -310,6 +387,13 @@ class Stereo(QWidget):
         self.setWindowTitle("Carozerra")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.settings = QSettings("Carozerra", "Carozerra")
+        self._compact_mode = False
+        self._restoring_geometry = False
+        self._geometry_save_timer = QTimer(self)
+        self._geometry_save_timer.setSingleShot(True)
+        self._geometry_save_timer.setInterval(400)
+        self._geometry_save_timer.timeout.connect(self._save_window_geometry)
         self.setMinimumSize(BASE_W // 3, BASE_H // 3)
         self.resize(BASE_W * 3 // 5, BASE_H * 3 // 5)
         self.setMouseTracking(True)
@@ -357,6 +441,101 @@ class Stereo(QWidget):
 
         self.help_on = False
         self._help_scroll = 0.0
+        self._restore_window_geometry()
+
+    @staticmethod
+    def _screen_key(screen):
+        return re.sub(r"[^A-Za-z0-9_.-]+", "_", screen.name() or "display")
+
+    def _screen_for_geometry(self):
+        return (QGuiApplication.screenAt(self.frameGeometry().center()) or
+                self.screen() or QGuiApplication.primaryScreen())
+
+    def _geometry_key(self, screen, mode):
+        return f"window/{self._screen_key(screen)}/{mode}"
+
+    def _clamped_geometry(self, values, screen, minimum):
+        bounds = screen.availableGeometry()
+        x, y, width, height = map(int, values)
+        width = max(minimum[0], min(width, bounds.width()))
+        height = max(minimum[1], min(height, bounds.height()))
+        x = max(bounds.left(), min(x, bounds.right() - width + 1))
+        y = max(bounds.top(), min(y, bounds.bottom() - height + 1))
+        return x, y, width, height
+
+    def _restore_window_geometry(self):
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        values = self.settings.value(self._geometry_key(screen, "expanded"))
+        if isinstance(values, (list, tuple)) and len(values) == 4:
+            rect = self._clamped_geometry(
+                values, screen, (self.minimumWidth(), self.minimumHeight())
+            )
+        else:
+            bounds = screen.availableGeometry()
+            width, height = self.size().width(), self.size().height()
+            rect = (bounds.center().x() - width // 2,
+                    bounds.center().y() - height // 2, width, height)
+        self.setGeometry(*rect)
+
+    def _save_window_geometry(self):
+        if self._restoring_geometry or not self.isVisible():
+            return
+        screen = self._screen_for_geometry()
+        if screen is None:
+            return
+        key = self._geometry_key(screen, "compact" if self._compact_mode else "expanded")
+        rect = self.geometry()
+        self.settings.setValue(key, [rect.x(), rect.y(), rect.width(), rect.height()])
+        self.settings.sync()
+
+    def _queue_geometry_save(self):
+        if self.isVisible() and not self._restoring_geometry:
+            self._geometry_save_timer.start()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._queue_geometry_save()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._queue_geometry_save()
+
+    def _toggle_compact(self):
+        screen = self._screen_for_geometry()
+        if screen is None:
+            return
+        self._geometry_save_timer.stop()
+        self._save_window_geometry()
+        self._restoring_geometry = True
+        bounds = screen.availableGeometry()
+        if not self._compact_mode:
+            self._compact_mode = True
+            self.setMinimumSize(192, 48)
+            saved = self.settings.value(self._geometry_key(screen, "compact"))
+            if isinstance(saved, (list, tuple)) and len(saved) == 4:
+                rect = self._clamped_geometry(saved, screen, (192, 48))
+            else:
+                width, height = min(640, bounds.width()), min(160, bounds.height())
+                rect = (self.x() + (self.width() - width) // 2,
+                        self.y() + (self.height() - height) // 2, width, height)
+        else:
+            self._compact_mode = False
+            self.setMinimumSize(BASE_W // 3, BASE_H // 3)
+            saved = self.settings.value(self._geometry_key(screen, "expanded"))
+            if isinstance(saved, (list, tuple)) and len(saved) == 4:
+                rect = self._clamped_geometry(
+                    saved, screen, (self.minimumWidth(), self.minimumHeight())
+                )
+            else:
+                width, height = BASE_W * 3 // 5, BASE_H * 3 // 5
+                rect = (self.x() + (self.width() - width) // 2,
+                        self.y() + (self.height() - height) // 2, width, height)
+        self.setGeometry(*rect)
+        self._restoring_geometry = False
+        self._queue_geometry_save()
+        self.update()
 
     def _set_overlay(self, enabled):
         if not WINDOWS:
@@ -376,6 +555,23 @@ class Stereo(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             self.show()
             self._set_overlay(True)
+
+    def _edit_global_hotkey(self):
+        if not WINDOWS or not hasattr(self, "_global_hotkey"):
+            return
+        sequence, accepted = QInputDialog.getText(
+            self, "Global shortcut", "Enter a shortcut such as Ctrl+Alt+Space or Alt+F10:",
+            text=self._global_hotkey.sequence,
+        )
+        if not accepted:
+            return
+        if not self._global_hotkey.set_sequence(sequence):
+            self._show_status("Shortcut is invalid or already in use")
+            return
+        self.settings.setValue("globalHotkey", self._global_hotkey.sequence)
+        self.settings.sync()
+        self.update()
+        self._show_status(f"Global shortcut: {self._global_hotkey.sequence}")
 
     # --- assets -------------------------------------------------------------
     @staticmethod
@@ -407,6 +603,19 @@ class Stereo(QWidget):
     def _zoom_at(self, position, pointer, steps):
         screen = QGuiApplication.screenAt(pointer.toPoint()) or self.screen()
         bounds = screen.availableGeometry()
+        if self._compact_mode:
+            scale = self.width() / OEL_WIDTH
+            minimum = 192 / OEL_WIDTH
+            maximum = max(minimum, min(bounds.width() / OEL_WIDTH,
+                                       bounds.height() / OEL_HEIGHT))
+            target = min(max(scale * ZOOM_STEP ** max(-32, min(32, steps)), minimum), maximum)
+            width, height = round(OEL_WIDTH * target), round(OEL_HEIGHT * target)
+            u = min(1, max(0, position.x() / max(1, self.width())))
+            v = min(1, max(0, position.y() / max(1, self.height())))
+            x = max(bounds.left(), min(round(pointer.x() - u * width), bounds.right() + 1 - width))
+            y = max(bounds.top(), min(round(pointer.y() - v * height), bounds.bottom() + 1 - height))
+            self.setGeometry(x, y, width, height)
+            return
         face, scale = self.fit()
         minimum = max(self.minimumWidth() / BASE_W, self.minimumHeight() / BASE_H)
         maximum = max(minimum, min(bounds.width() / BASE_W, bounds.height() / BASE_H))
@@ -423,6 +632,21 @@ class Stereo(QWidget):
 
     # --- painting -----------------------------------------------------------
     def paintEvent(self, _):
+        if self._compact_mode:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            if self._display_mode == "title":
+                img = self._title_frame()
+            elif self._display_mode == "spectrum":
+                img = self._spectrum_frame()
+            else:
+                img = self.frames[self.frame]
+            p.drawImage(self.rect(), img)
+            p.setPen(QPen(HELP_EDGE, 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            p.end()
+            return
         fr, s = self.fit()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -554,7 +778,15 @@ class Stereo(QWidget):
 
         pad, gkd, gcol, rowh = fs * 1.1, fs * 0.9, fs * 2.0, fs * 1.45
         cols, rows = [], 0
-        for name, items in HELP_GROUPS:
+        groups = HELP_GROUPS
+        if WINDOWS and hasattr(self, "_global_hotkey"):
+            groups = tuple(
+                (name, tuple((key, "show / hide: " + self._global_hotkey.sequence)
+                             if key == "GLOBAL" else (key, desc)
+                             for key, desc in items))
+                for name, items in HELP_GROUPS
+            )
+        for name, items in groups:
             kw = max(mk.horizontalAdvance(k) for k, _ in items)
             dw = max(md.horizontalAdvance(d) for _, d in items)
             cols.append((name, items, kw,
@@ -788,6 +1020,8 @@ class Stereo(QWidget):
             self._title_started = now
 
     def closeEvent(self, event):
+        self._geometry_save_timer.stop()
+        self._save_window_geometry()
         if WINDOWS:
             self._display_timer.stop()
             if self._spectrum is not None:
@@ -846,6 +1080,9 @@ class Stereo(QWidget):
     def mousePressEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton:
             return
+        if self._compact_mode:
+            self.windowHandle().startSystemMove()
+            return
         kind, data = self._hit(*self.to_base(e.position()))
         if kind == "help":
             self._toggle_help()
@@ -878,6 +1115,11 @@ class Stereo(QWidget):
         else:                  self.windowHandle().startSystemMove()
 
     def mouseMoveEvent(self, e):
+        if self._compact_mode:
+            tooltip = "Compact overlay · drag to move · double-click or F3 to expand"
+            if tooltip != self.toolTip():
+                self.setToolTip(tooltip)
+            return
         bx, by = self.to_base(e.position())
         if self._drag_knob:
             lx, ly = G["lknob"][0] * BASE_W, G["lknob"][1] * BASE_H
@@ -888,11 +1130,24 @@ class Stereo(QWidget):
             self._set_vol(self._drag_vol)
         else:
             kind, data = self._hit(bx, by)
-            tooltip = f"{data + 1} · {THEMES[data]} · {len(self.themes[data])} clips" if kind == "preset" else ""
+            tooltip = (f"{data + 1} · {THEMES[data]} · {len(self.themes[data])} animations; "
+                       "click again to cycle" if kind == "preset" else "")
             if kind == "display":
                 tooltip = "Toggle track title" if data == "title" else "Toggle live spectrum"
             elif kind == "help":
                 tooltip = "Show or hide controls (F1)"
+            elif kind == "knob":
+                tooltip = "Drag to change system volume · scroll for fine adjustment"
+            elif kind == "clip":
+                tooltip = "Previous / next music track" if WINDOWS else "Previous / next animation"
+            elif kind == "fps":
+                tooltip = "Increase / decrease animation speed"
+            elif kind == "glow":
+                tooltip = "Toggle phosphor glow"
+            elif kind == "media":
+                tooltip = "Play or pause the current music player"
+            elif kind == "quit":
+                tooltip = "Close Carozerra"
             if tooltip != self.toolTip():
                 self.setToolTip(tooltip)
 
@@ -927,7 +1182,16 @@ class Stereo(QWidget):
             return
         if k == Qt.Key.Key_F1:
             if not e.isAutoRepeat():
+                if self._compact_mode:
+                    self._toggle_compact()
                 self._toggle_help()
+            return
+        if k == Qt.Key.Key_F3 and not e.isAutoRepeat():
+            self._hide_help()
+            self._toggle_compact()
+            return
+        if k == Qt.Key.Key_F4 and not e.isAutoRepeat():
+            self._edit_global_hotkey()
             return
         if self.help_on and k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
             self._scroll_help(1 if k == Qt.Key.Key_PageUp else -1)
@@ -952,6 +1216,13 @@ class Stereo(QWidget):
         elif k == Qt.Key.Key_Down:      self._set_fps(self.fps - 2)
         elif k == Qt.Key.Key_F:         self.glow = not self.glow; self.update()
         elif Qt.Key.Key_1 <= k <= Qt.Key.Key_6: self._select_theme(k - Qt.Key.Key_1)
+
+    def mouseDoubleClickEvent(self, event):
+        if self._compact_mode and event.button() == Qt.MouseButton.LeftButton:
+            self._toggle_compact()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 def _selftest(out_path):
@@ -994,10 +1265,11 @@ def main():
         sys.exit(_selftest(rest[0] if rest else "selftest.png"))
     w = Stereo()
     if WINDOWS:
-        w._global_hotkey = GlobalOverlayHotkey(w._toggle_visibility_global)
+        configured_hotkey = w.settings.value("globalHotkey", DEFAULT_HOTKEY)
+        w._global_hotkey = GlobalOverlayHotkey(w._toggle_visibility_global, configured_hotkey)
         app.installNativeEventFilter(w._global_hotkey)
         if not w._global_hotkey.registered:
-            w._show_status("Ctrl+Alt+Space is already in use")
+            w._show_status("Global shortcut unavailable; press F4 to change it")
     w.show()
     sys.exit(app.exec())
 

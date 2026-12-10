@@ -4,7 +4,7 @@ Section: sound
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.10), python3-pyqt6, python3-pil,wireplumber | pulseaudio-utils
-Maintainer: Carozerra <amanbashir601@gmail.com>
+Maintainer: Carozerra Project <noreply@github.com>
 Homepage: https://github.com/youxufkhan/carozerra
 Description: Pioneer DEH-P7600MP OEL stereo visualizer
  A frameless, transparent, stereo-shaped desktop app that recreates a

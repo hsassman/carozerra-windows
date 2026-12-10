@@ -161,7 +161,7 @@ controls wired to real actions.
 
 Press the same preset again to cycle within its theme. Hover over a preset to see its name and clip count.
 
-Keyboard controls include left/right for clips, up/down for speed, F for glow, 1?6 for themes, F1 for the control map, and Esc to close. On Windows, Ctrl+Left and Ctrl+Right change music tracks.
+Keyboard controls include left/right for clips, up/down for speed, F for glow, 1?6 for themes, F1 for the control map, F3 for compact mode, and Esc to close. On Windows, Ctrl+Left and Ctrl+Right change music tracks.
 
 Click the Pioneer logo or press F1 to toggle the control guide. At smaller sizes,
 scroll or use PgUp and PgDn to see the rest of the guide. Esc closes the guide first.
@@ -213,6 +213,9 @@ On Windows, the volume knob controls the default audio output. The navigation kn
 - FUNC toggles glow for animations, the title, and the spectrum.
 - Press F2 to keep the widget above other windows as a game overlay. Press F2 again to return it to normal z-order.
 - Press Ctrl+Alt+Space from anywhere to show or hide Carozerra without switching away from a game. This global shortcut can be unavailable if another app has registered it.
+- Press F3 to switch between the full faceplate and a compact display-only overlay. Drag the compact display to move it, double-click it or press F3 to expand it.
+- Press F4 to set a custom global show/hide shortcut. Carozerra saves the shortcut in your local Windows settings.
+- Window size and position are remembered separately for each monitor in local Windows settings.
 
 The overlay works over ordinary windows and borderless/windowed games. Exclusive full-screen games can prevent desktop overlays from appearing; switch the game to borderless windowed mode in that case. The widget does not capture mouse clicks outside its own window.
 
