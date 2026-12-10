@@ -15,9 +15,12 @@ on:
     branches: [main]
     paths:
       - carozerra.py
+      - windows_media.py
+      - windows_spectrum.py
       - decode.py
       - assets/**
       - packaging/carozerra.spec
+      - packaging/requirements-windows.txt
       - packaging/make-ico.py
       - packaging/smoke-windows.ps1
       - .github/workflows/windows-check.yml
@@ -27,9 +30,12 @@ on:
   pull_request:
     paths:
       - carozerra.py
+      - windows_media.py
+      - windows_spectrum.py
       - decode.py
       - assets/**
       - packaging/carozerra.spec
+      - packaging/requirements-windows.txt
       - packaging/make-ico.py
       - packaging/smoke-windows.ps1
       - .github/workflows/windows-check.yml
@@ -46,7 +52,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install build deps
-        run: pip install "PyQt6==6.*" "pillow==11.*" "pyinstaller==6.*"
+        run: pip install --only-binary=:all: -r packaging/requirements-windows.txt
 
       - name: Generate icon
         run: python packaging/make-ico.py

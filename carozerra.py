@@ -5,9 +5,12 @@ Carozerra — a Pioneer DEH-P7600MP desktop visualizer.
 A frameless, transparent, stereo-shaped window that plays the decoded `.lkd`
 OEL animations on the head-unit's blue screen. The stereo's own controls work:
 
-  presets 1-6      switch animation
-  left knob        rotate / scroll  -> system volume (PipeWire wpctl / pactl)
-  right nav knob   left|right switch clip, up|down change speed
+  presets 1-6      select a theme, then cycle its clips
+  left knob        rotate / scroll to control system volume
+  right nav knob   left|right change music track on Windows, up|down change speed
+  AUDIO button     play/pause music on Windows
+  MODE button      toggle the scrolling track title on Windows
+  left EQ button   toggle the live spectrum on Windows
   FUNC button      toggle retro glow
   ESC (top-right)  quit
   body / edges     drag to move / resize the window
@@ -17,7 +20,9 @@ OEL animations on the head-unit's blue screen. The stereo's own controls work:
   <- ->            prev / next clip
   up / down        animation speed
   F                toggle retro glow
-  1-6              preset / animation
+  1-6              select / cycle a theme
+  Ctrl+Left/Right  previous / next music track on Windows
+  T / E            toggle track title / live spectrum on Windows
   Esc              quit
   F1               show the control-map overlay (also shown for a few
                    seconds at launch; see HELP_FULL / _draw_help)
@@ -33,13 +38,22 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import monotonic
 
+from PIL import Image, ImageChops, ImageFilter
 from PyQt6.QtCore import Qt, QRectF, QTimer, QPointF
 from PyQt6.QtGui import (QImage, QPixmap, QPainter, QColor, QPainterPath,
                          QGuiApplication, QFont, QFontMetricsF, QPen)
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from decode import decode_lkd
+
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    from windows_media import read_media_title, read_volume, send_media_key, write_volume
+    from windows_spectrum import BAND_COUNT, PlaybackSpectrum
 
 # Running from source, assets/ sits next to this file. A PyInstaller build
 # unpacks the bundled assets/ into a temp dir and points sys._MEIPASS at it,
@@ -52,9 +66,33 @@ APP_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 FACE_BBOX = (22, 204, 1559, 503)                # (left, top, w, h) for QPixmap.copy()
 BASE_W, BASE_H = FACE_BBOX[2], FACE_BBOX[3]      # cropped faceplate size (was 1600, 893)
 
-# clips in nav order; presets 1-6 map to the first six
-CLIPS = ["movie1.lkd", "movie2.lkd", "movie3.lkd", "movie6.lkd",
-         "movie7.lkd", "movie8_f.lkd", "movie9_f.lkd", "movie10_f.lkd"]
+THEMES = ("Movies", "Backgrounds", "Stills", "Level Meters", "Color Movies", "Color Scenes")
+CLIP_DIR = Path(APP_DIR) / "assets" / "clips"
+
+
+def clip_theme(name):
+    if name.startswith(("color_still_", "color_bgv")):
+        return 5
+    if name.startswith("color_"):
+        return 4
+    if name.startswith(("meter_", "alt_meter_")):
+        return 3
+    if name.startswith(("still_", "alt_still_")):
+        return 2
+    if name.startswith("alt_bgv"):
+        return 1
+    return 0
+
+
+def clip_library(directory):
+    def order(path):
+        parts = tuple(int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path.stem))
+        return path.name.startswith("alt_"), parts
+
+    themes = [[] for _ in THEMES]
+    for path in sorted(directory.glob("*.lkd"), key=order):
+        themes[clip_theme(path.name)].append(path)
+    return themes
 
 # geometry as fractions of the faceplate (so it scales with the window) —
 # recomputed for the cropped FACE_BBOX (was fractions of the full 1600x893 image)
@@ -68,28 +106,38 @@ G = {
     "presets_x": [0.3194, 0.3903, 0.4606, 0.5309, 0.6017, 0.6735],
     "preset_hw": 0.0339, "preset_hh": 0.0533,     # half-width/height of hitbox
     "func": (0.7525, 0.6082), "func_hw": 0.0308, "func_hh": 0.0497,
+    "audio": (0.7525, 0.4230),
+    "mode": (0.938, 0.755, 0.041, 0.056),
+    "eq": (0.184, 0.810, 0.046, 0.048),
     "esc":  (0.9480, 0.2797), "esc_hw": 0.0390, "esc_hh": 0.0675,
 }
 
 FPS_MIN, FPS_MAX = 4, 30
 EDGE = 8  # px border for resize grab
+OEL_WIDTH, OEL_HEIGHT = 512, 128
+DOT_PITCH = 4
+TITLE_SPEED = 160  # OEL pixels per second
+TITLE_BLOOM_PAD = 24
 
 # ---- control-map overlay ----------------------------------------------------
 # Shown automatically on launch and re-openable with F1. Two side-by-side
 # groups: what the head-unit's own buttons do, and the keyboard equivalents.
 HELP_FULL = (
-    ("HEAD UNIT", (("PRESET 1-6",  "switch animation"),
+    ("HEAD UNIT", (("PRESET 1-6",  "select / cycle theme"),
                    ("LEFT KNOB",   "drag / scroll = volume"),
-                   ("NAV ← →", "prev / next clip"),
+                   ("NAV ← →", "prev / next track" if WINDOWS else "prev / next clip"),
                    ("NAV ↑ ↓", "animation speed"),
+                   *((("AUDIO", "play / pause"), ("MODE", "track title"),
+                      ("LEFT EQ", "live spectrum")) if WINDOWS else ()),
                    ("FUNC",        "toggle retro glow"),
                    ("ESC",         "quit"),
                    ("BODY / EDGE", "drag to move / resize"))),
     ("KEYBOARD",  ((" ← →", "prev / next clip"),
                    (" ↑ ↓", "animation speed"),
                    ("F",       "toggle retro glow"),
-                   ("1 - 6",   "preset / animation"),
-                   ("F1",      "show this help"),
+                   ("1 - 6",   "select / cycle theme"),
+                  *((("T / E", "track title / spectrum"),) if WINDOWS else ()),
+                  ("F1",      "show this help"),
                    ("Esc",     "quit"))),
 )
 # Degraded layout: near the ~519x167 minimum window size the full table can't
@@ -112,6 +160,16 @@ HELP_HDR = QColor(18, 224, 255, 165)      # group headers, dimmed
 HELP_BG = QColor(8, 12, 16, 234)          # backdrop, opaque enough to read over
 HELP_TXT = QColor(214, 226, 234)          # action descriptions
 HELP_DIM = QColor(140, 162, 176)          # footer hint
+OEL_BLACK = QColor(2, 2, 3)
+OEL_TITLE_CELLS = tuple(
+    (QColor(30 + grain * 8, 158 + grain * 13, 178 + grain * 13),
+     QColor(98 + grain * 16, 224 + grain * 8, 230 + grain * 8))
+    for grain in range(4)
+)
+OEL_BAR_CELL = (QColor(19, 134, 148), QColor(71, 190, 198))
+OEL_BAR_BRIGHT = (QColor(24, 171, 183), QColor(104, 220, 222))
+OEL_PEAK_CELL = (QColor(100, 203, 204), QColor(157, 244, 241))
+OEL_PEAK_BRIGHT = (QColor(130, 228, 222), QColor(196, 255, 248))
 
 # ---- system volume (PipeWire wpctl, fallback PulseAudio pactl) --------------
 _WPCTL = shutil.which("wpctl")
@@ -119,6 +177,8 @@ _PACTL = shutil.which("pactl")
 
 def get_volume():
     try:
+        if WINDOWS:
+            return read_volume()
         if _WPCTL:
             out = subprocess.check_output([_WPCTL, "get-volume",
                                            "@DEFAULT_AUDIO_SINK@"], text=True)
@@ -129,19 +189,24 @@ def get_volume():
             return int(re.search(r"(\d+)%", out).group(1))
     except Exception:
         pass
-    return 50
+    return None
 
 def set_volume(pct):
     pct = max(0, min(100, int(pct)))
     try:
+        if WINDOWS:
+            return write_volume(pct)
         if _WPCTL:
-            subprocess.run([_WPCTL, "set-volume", "@DEFAULT_AUDIO_SINK@",
-                            f"{pct/100:.2f}"], check=False)
+            return subprocess.run(
+                [_WPCTL, "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct/100:.2f}"], check=False
+            ).returncode == 0
         elif _PACTL:
-            subprocess.run([_PACTL, "set-sink-volume", "@DEFAULT_SINK@",
-                            f"{pct}%"], check=False)
+            return subprocess.run(
+                [_PACTL, "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"], check=False
+            ).returncode == 0
     except Exception:
         pass
+    return False
 
 
 def pil_to_qimage(pil):
@@ -149,6 +214,68 @@ def pil_to_qimage(pil):
     data = pil.tobytes("raw", "RGB")
     return QImage(data, pil.width, pil.height, pil.width * 3,
                   QImage.Format.Format_RGB888).copy()
+
+
+def make_oel_panel():
+    panel = QImage(OEL_WIDTH, OEL_HEIGHT, QImage.Format.Format_RGB32)
+    panel.fill(OEL_BLACK)
+    painter = QPainter(panel)
+    sockets = [QColor(value, value, value) for value in range(5, 13)]
+    for y in range(0, OEL_HEIGHT, DOT_PITCH):
+        for x in range(0, OEL_WIDTH, DOT_PITCH):
+            grain = ((x // DOT_PITCH * 31) ^ (y // DOT_PITCH * 17) ^ ((x + y) >> 4)) & 7
+            painter.fillRect(x, y, 3, 3, sockets[grain])
+    painter.end()
+    return panel
+
+
+def draw_oel_cell(painter, x, y, colors):
+    core, edge = colors
+    painter.fillRect(x, y, 3, 3, core)
+    painter.fillRect(x, y, 3, 1, edge)
+    painter.fillRect(x, y + 1, 1, 1, edge)
+
+
+def make_oel_text(text):
+    font = QFont("Consolas")
+    font.setBold(True)
+    font.setPixelSize(22)
+    font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+    metrics = QFontMetricsF(font)
+    label = text.upper()
+    mask = QImage(math.ceil(metrics.horizontalAdvance(label)) + 2,
+                  math.ceil(metrics.height()), QImage.Format.Format_RGB32)
+    mask.fill(Qt.GlobalColor.black)
+    painter = QPainter(mask)
+    painter.setFont(font)
+    painter.setPen(Qt.GlobalColor.white)
+    painter.drawText(1, math.ceil(metrics.ascent()), label)
+    painter.end()
+
+    strip = QImage(mask.width() * DOT_PITCH + 2 * TITLE_BLOOM_PAD,
+                   mask.height() * DOT_PITCH + 2 * TITLE_BLOOM_PAD,
+                   QImage.Format.Format_RGBA8888)
+    strip.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(strip)
+    for y in range(mask.height()):
+        for x in range(mask.width()):
+            if mask.pixelColor(x, y).red() >= 128:
+                grain = ((x * 13) ^ (y * 17) ^ ((x + y) >> 1)) & 3
+                draw_oel_cell(painter, TITLE_BLOOM_PAD + x * DOT_PITCH,
+                              TITLE_BLOOM_PAD + y * DOT_PITCH, OEL_TITLE_CELLS[grain])
+    painter.end()
+
+    # Only the lit letter cells contribute light. Cache tight phosphor spill
+    # and a softer halo together, leaving the unlit panel out of the blur.
+    size = strip.width(), strip.height()
+    rgba = Image.frombytes("RGBA", size, strip.constBits().asstring(strip.sizeInBytes()))
+    mask = rgba.getchannel("A")
+    tight = mask.filter(ImageFilter.GaussianBlur(2.2)).point(lambda v: int(v * .95))
+    soft = mask.filter(ImageFilter.GaussianBlur(7)).point(lambda v: int(v * .60))
+    halo = Image.new("RGBA", size, (8, 157, 179))
+    halo.putalpha(ImageChops.add(tight, soft))
+    bloom = QImage(halo.tobytes(), *size, QImage.Format.Format_RGBA8888).copy()
+    return strip, bloom
 
 
 class Stereo(QWidget):
@@ -163,8 +290,11 @@ class Stereo(QWidget):
 
         self.face = QPixmap(os.path.join(APP_DIR, "assets", "pioneer.png"))
         self.face = self.face.copy(*FACE_BBOX)   # crop dead transparent margin; source file untouched
-        self.clips = [[pil_to_qimage(f) for f in decode_lkd(
-            os.path.join(APP_DIR, "assets", "clips", name))[0]] for name in CLIPS]
+        self.themes = clip_library(CLIP_DIR)
+        self.clips = [path for theme in self.themes for path in theme]
+        if not self.clips:
+            raise RuntimeError(f"No animations found in {CLIP_DIR}")
+        self.frames = self._decode_clip(self.clips[0])
         self._build_knob()
 
         self.clip = 0
@@ -173,6 +303,25 @@ class Stereo(QWidget):
         self.glow = True
         self.vol = get_volume()
         self._drag_knob = False
+        self.status_message = ""
+        self._display_mode = "visuals"
+        self._oel_panel = make_oel_panel()
+        self._track_title = ""
+        self._title_strip = None
+        self._title_bloom = None
+        self._title_query = None
+        self._spectrum = None
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._clear_status)
+        if WINDOWS:
+            self._title_worker = ThreadPoolExecutor(max_workers=1)
+            self._display_timer = QTimer(self)
+            self._display_timer.setInterval(30)
+            self._display_timer.timeout.connect(self._tick_display)
+            self._volume_timer = QTimer(self)
+            self._volume_timer.timeout.connect(self._sync_volume)
+            self._volume_timer.start(750)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._advance)
@@ -188,6 +337,10 @@ class Stereo(QWidget):
         self._show_help()                       # greet with the control map
 
     # --- assets -------------------------------------------------------------
+    @staticmethod
+    def _decode_clip(path):
+        return [pil_to_qimage(frame) for frame in decode_lkd(path)[0]]
+
     def _build_knob(self):
         cx, cy = G["lknob"]
         rx, ry = G["lknob_disc_x"], G["lknob_disc_y"]
@@ -227,11 +380,16 @@ class Stereo(QWidget):
             self._draw_help(p, fr, s)
 
     def _draw_screen(self, p, rect):
-        img = self.clips[self.clip][self.frame]
+        if self._display_mode == "title":
+            img = self._title_frame()
+        elif self._display_mode == "spectrum":
+            img = self._spectrum_frame()
+        else:
+            img = self.frames[self.frame]
         p.save(); p.setClipRect(rect)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         p.drawImage(rect, img)                       # crisp OEL pixels
-        if self.glow:
+        if self.glow and self._display_mode == "visuals":
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             blur = img.scaled(img.width() // 3, img.height() // 3,
                               Qt.AspectRatioMode.IgnoreAspectRatio,
@@ -250,13 +408,65 @@ class Stereo(QWidget):
                 p.fillRect(QRectF(rect.left(), y, rect.width(), 1),
                            QColor(0, 0, 0, 70))
                 y += step
+        if self.status_message and self._display_mode == "visuals":
+            font = QFont(self.font())
+            font.setPixelSize(max(9, round(rect.height() * 0.15)))
+            p.setFont(font)
+            margin = max(3.0, rect.height() * 0.07)
+            band = QRectF(rect.left(), rect.bottom() - QFontMetricsF(font).height() - margin,
+                          rect.width(), QFontMetricsF(font).height() + margin)
+            p.fillRect(band, HELP_BG)
+            p.setPen(HELP_OEL)
+            label = QFontMetricsF(font).elidedText(
+                self.status_message, Qt.TextElideMode.ElideRight, round(band.width() - 2 * margin)
+            )
+            p.drawText(band.adjusted(margin, 0, -margin, 0),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
         p.restore()
+
+    def _title_frame(self):
+        frame = self._oel_panel.copy()
+        if self._title_strip is None:
+            return frame
+        strip = self._title_strip
+        if self._track_title:
+            distance = int((monotonic() - self._title_started) * TITLE_SPEED / DOT_PITCH) * DOT_PITCH
+            x = OEL_WIDTH - TITLE_BLOOM_PAD - distance % (OEL_WIDTH + strip.width() - 2 * TITLE_BLOOM_PAD)
+        else:
+            x = ((OEL_WIDTH - strip.width()) // (2 * DOT_PITCH)) * DOT_PITCH
+        y = ((OEL_HEIGHT - strip.height()) // (2 * DOT_PITCH)) * DOT_PITCH
+        painter = QPainter(frame)
+        if self.glow:
+            painter.drawImage(x, y, self._title_bloom)
+        painter.drawImage(x, y, strip)
+        painter.end()
+        return frame
+
+    def _spectrum_frame(self):
+        frame = self._oel_panel.copy()
+        painter = QPainter(frame)
+        segments = 26
+        bar_colors = OEL_BAR_BRIGHT if self.glow else OEL_BAR_CELL
+        peak_colors = OEL_PEAK_BRIGHT if self.glow else OEL_PEAK_CELL
+        for band, (level, peak) in enumerate(zip(self._bars, self._bar_peaks)):
+            lit = round(level * segments)
+            cap = round(peak * segments) - 1
+            x = 16 + band * 6 * DOT_PITCH
+            for segment in range(max(lit, cap + 1)):
+                if segment >= lit and segment != cap:
+                    continue
+                colors = peak_colors if segment == cap else bar_colors
+                y = 112 - segment * DOT_PITCH
+                for column in range(5):
+                    draw_oel_cell(painter, x + column * DOT_PITCH, y, colors)
+        painter.end()
+        return frame
 
     def _draw_knob(self, p, fr):
         cx = fr.x() + G["lknob"][0] * fr.width()
         cy = fr.y() + G["lknob"][1] * fr.height()
         R = G["lknob_disc_x"] * fr.width()
-        ang = -140 + (self.vol / 100.0) * 280
+        ang = -140 + ((self.vol if self.vol is not None else 50) / 100.0) * 280
         p.save(); p.translate(cx, cy); p.rotate(ang)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         p.drawPixmap(QRectF(-R, -R, 2 * R, 2 * R), self.knob,
@@ -354,21 +564,135 @@ class Stereo(QWidget):
 
     # --- animation ----------------------------------------------------------
     def _advance(self):
-        self.frame = (self.frame + 1) % len(self.clips[self.clip])
-        self.update()
+        self.frame = (self.frame + 1) % len(self.frames)
+        if self._display_mode == "visuals":
+            self.update()
 
     def _set_fps(self, f):
         self.fps = max(FPS_MIN, min(FPS_MAX, f))
         self.timer.setInterval(1000 // self.fps)
 
     def _set_clip(self, i):
-        self.clip = i % len(self.clips)
-        self.frame = 0; self.update()
+        index = i % len(self.clips)
+        path = self.clips[index]
+        if index != self.clip:
+            try:
+                frames = self._decode_clip(path)
+            except Exception as exc:
+                self._show_status(f"Could not open {path.stem}")
+                print(f"Could not decode {path.name}: {exc}", file=sys.stderr)
+                return
+            self.frames = frames
+            self.clip = index
+        self.frame = 0
+        theme = clip_theme(path.name)
+        group = self.themes[theme]
+        self._show_status(f"{THEMES[theme]} · {group.index(path) + 1}/{len(group)} · {path.stem}")
+
+    def _select_theme(self, index):
+        group = self.themes[index]
+        if not group:
+            self._show_status(f"No clips in {THEMES[index]}")
+            return
+        current = self.clips[self.clip]
+        offset = (group.index(current) + 1) % len(group) if current in group else 0
+        self._set_clip(self.clips.index(group[offset]))
+
+    def _show_status(self, message):
+        self.status_message = message
+        self._status_timer.start(2400)
+        self.update()
+
+    def _clear_status(self):
+        self.status_message = ""
+        self.update()
+
+    def _sync_volume(self):
+        if not self._drag_knob:
+            volume = get_volume()
+            if volume != self.vol:
+                self.vol = volume
+                self.update()
 
     def _set_vol(self, v):
         v = max(0, min(100, int(round(v))))
-        if v != self.vol:
-            self.vol = v; set_volume(v); self.update()
+        if v == self.vol:
+            return
+        if set_volume(v):
+            self.vol = v
+            self._show_status(f"Volume {v}%")
+        else:
+            self._show_status("System volume unavailable")
+
+    def _media(self, action):
+        messages = {"previous": "Previous track", "next": "Next track", "play_pause": "Play / pause"}
+        self._show_status(messages[action] if send_media_key(action) else "Media control unavailable")
+
+    def _toggle_display(self, mode):
+        destination = "visuals" if self._display_mode == mode else mode
+        if self._title_query is not None:
+            self._title_query.cancel()
+            self._title_query = None
+        if self._spectrum is not None:
+            self._spectrum.close()
+            self._spectrum = None
+
+        self._display_mode = destination
+        self._clear_status()
+        if destination == "visuals":
+            self._display_timer.stop()
+            return
+        if destination == "title":
+            self._track_title = ""
+            self._title_strip = None
+            self._title_bloom = None
+            self._next_title_query = 0
+        else:
+            self._bars = [0.0] * BAND_COUNT
+            self._bar_peaks = self._bars.copy()
+            self._spectrum = PlaybackSpectrum()
+        self._display_timer.start()
+
+    def _tick_display(self):
+        if self._display_mode == "title":
+            self._refresh_title()
+        elif self._display_mode == "spectrum":
+            if self._spectrum.failed:
+                self._toggle_display("spectrum")
+                self._show_status("Windows audio output unavailable")
+                return
+            for index, level in enumerate(self._spectrum.levels()):
+                bar = max(level, self._bars[index] - .075)
+                self._bars[index] = bar
+                self._bar_peaks[index] = max(bar, self._bar_peaks[index] - .025)
+        self.update()
+
+    def _refresh_title(self):
+        now = monotonic()
+        if self._title_query is None:
+            if now >= self._next_title_query:
+                self._title_query = self._title_worker.submit(read_media_title)
+            return
+        if not self._title_query.done():
+            return
+        try:
+            title = self._title_query.result() or ""
+        except (OSError, RuntimeError):
+            title = ""
+        self._title_query = None
+        self._next_title_query = now + 2
+        if title != self._track_title or self._title_strip is None:
+            self._track_title = title
+            self._title_strip, self._title_bloom = make_oel_text(title[:240] or "NO TRACK")
+            self._title_started = now
+
+    def closeEvent(self, event):
+        if WINDOWS:
+            self._display_timer.stop()
+            if self._spectrum is not None:
+                self._spectrum.close(wait=True)
+            self._title_worker.shutdown(wait=False, cancel_futures=True)
+        super().closeEvent(event)
 
     # --- input --------------------------------------------------------------
     def _edges(self, pos):
@@ -387,9 +711,9 @@ class Stereo(QWidget):
         rx, ry = G["rknob"][0] * BASE_W, G["rknob"][1] * BASE_H
         if math.hypot(bx - rx, by - ry) <= G["rknob_hit"] * BASE_W:
             a = math.degrees(math.atan2(by - ry, bx - rx))
-            if -45 <= a < 45:          return ("clip", +1)    # right
+            if -45 <= a < 45:          return ("media", "next") if WINDOWS else ("clip", +1)
             if 45 <= a < 135:          return ("fps", -2)     # down
-            if a >= 135 or a < -135:   return ("clip", -1)    # left
+            if a >= 135 or a < -135:   return ("media", "previous") if WINDOWS else ("clip", -1)
             return ("fps", +2)                                 # up
         py = G["presets_y"] * BASE_H
         for i, fx in enumerate(G["presets_x"]):
@@ -399,6 +723,15 @@ class Stereo(QWidget):
         fx, fy = G["func"][0] * BASE_W, G["func"][1] * BASE_H
         if abs(bx - fx) <= G["func_hw"] * BASE_W and abs(by - fy) <= G["func_hh"] * BASE_H:
             return ("glow", None)
+        if WINDOWS:
+            for button, mode in (("mode", "title"), ("eq", "spectrum")):
+                x, y, w, h = G[button]
+                if abs(bx - x * BASE_W) <= w * BASE_W and abs(by - y * BASE_H) <= h * BASE_H:
+                    return ("display", mode)
+            ax, ay = G["audio"]
+            if abs(bx - ax * BASE_W) <= G["func_hw"] * BASE_W and \
+               abs(by - ay * BASE_H) <= G["func_hh"] * BASE_H:
+                return ("media", "play_pause")
         ex, ey = G["esc"][0] * BASE_W, G["esc"][1] * BASE_H
         if abs(bx - ex) <= G["esc_hw"] * BASE_W and abs(by - ey) <= G["esc_hh"] * BASE_H:
             return ("quit", None)
@@ -418,33 +751,50 @@ class Stereo(QWidget):
         bx, by = self.to_base(e.position())
         kind, data = self._hit(bx, by)
         if kind == "knob":
+            self._sync_volume()
+            if self.vol is None:
+                self._show_status("System volume unavailable")
+                return
             self._drag_knob = True
             lx, ly = G["lknob"][0] * BASE_W, G["lknob"][1] * BASE_H
             self._drag_ang = math.degrees(math.atan2(by - ly, bx - lx))
             self._drag_vol = self.vol
         elif kind == "clip":   self._set_clip(self.clip + data)
         elif kind == "fps":    self._set_fps(self.fps + data)
-        elif kind == "preset": self._set_clip(data)
+        elif kind == "preset": self._select_theme(data)
+        elif kind == "media":  self._media(data)
+        elif kind == "display": self._toggle_display(data)
         elif kind == "glow":   self.glow = not self.glow; self.update()
         elif kind == "quit":   self.close()
         else:                  self.windowHandle().startSystemMove()
 
     def mouseMoveEvent(self, e):
+        bx, by = self.to_base(e.position())
         if self._drag_knob:
             lx, ly = G["lknob"][0] * BASE_W, G["lknob"][1] * BASE_H
-            bx, by = self.to_base(e.position())
             a = math.degrees(math.atan2(by - ly, bx - lx))
-            d = a - self._drag_ang
-            if d > 180: d -= 360
-            if d < -180: d += 360
-            self._set_vol(self._drag_vol + d / 280.0 * 100)
+            d = (a - self._drag_ang + 180) % 360 - 180
+            self._drag_ang = a
+            self._drag_vol = max(0, min(100, self._drag_vol + d / 280.0 * 100))
+            self._set_vol(self._drag_vol)
+        else:
+            kind, data = self._hit(bx, by)
+            tooltip = f"{data + 1} · {THEMES[data]} · {len(self.themes[data])} clips" if kind == "preset" else ""
+            if kind == "display":
+                tooltip = "Toggle track title" if data == "title" else "Toggle live spectrum"
+            if tooltip != self.toolTip():
+                self.setToolTip(tooltip)
 
     def mouseReleaseEvent(self, _):
         self._drag_knob = False
 
     def wheelEvent(self, e):
         self._hide_help()
-        self._set_vol(self.vol + (3 if e.angleDelta().y() > 0 else -3))
+        self._sync_volume()
+        if self.vol is None:
+            self._show_status("System volume unavailable")
+        elif e.angleDelta().y():
+            self._set_vol(self.vol + (3 if e.angleDelta().y() > 0 else -3))
 
     def keyPressEvent(self, e):
         k = e.key()
@@ -460,13 +810,17 @@ class Stereo(QWidget):
         # otherwise a keypress is unambiguous (unlike a click), so it dismisses
         # the help AND still performs its action
         self._hide_help()
-        if k == Qt.Key.Key_Escape:      self.close()
+        if WINDOWS and e.modifiers() & Qt.KeyboardModifier.ControlModifier and k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self._media("previous" if k == Qt.Key.Key_Left else "next")
+        elif WINDOWS and k in (Qt.Key.Key_T, Qt.Key.Key_E) and not e.isAutoRepeat():
+            self._toggle_display("title" if k == Qt.Key.Key_T else "spectrum")
+        elif k == Qt.Key.Key_Escape:    self.close()
         elif k == Qt.Key.Key_Right:     self._set_clip(self.clip + 1)
         elif k == Qt.Key.Key_Left:      self._set_clip(self.clip - 1)
         elif k == Qt.Key.Key_Up:        self._set_fps(self.fps + 2)
         elif k == Qt.Key.Key_Down:      self._set_fps(self.fps - 2)
         elif k == Qt.Key.Key_F:         self.glow = not self.glow; self.update()
-        elif Qt.Key.Key_1 <= k <= Qt.Key.Key_6: self._set_clip(k - Qt.Key.Key_1)
+        elif Qt.Key.Key_1 <= k <= Qt.Key.Key_6: self._select_theme(k - Qt.Key.Key_1)
 
 
 def _selftest(out_path):

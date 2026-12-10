@@ -2,9 +2,24 @@
   <img src="./assets/readme/hero-title.svg" width="100%" alt="Carozerra — decode forgotten Pioneer car-stereo .lkd animations and watch them glow again, live in a browser or as a Linux desktop visualizer.">
 </p>
 
+## Carozerra Windows Desktop Fork
+
+**Original project by [Yousuf Khan](https://github.com/youxufkhan).** This fork
+builds on his Carozerra project, including the Pioneer `.lkd` decoder, original
+desktop visualizer, web player, and bundled animation library. Thanks also to
+the community contributors who shared animations with the upstream project.
+
+[Original Carozerra repository](https://github.com/youxufkhan/carozerra) ·
+[Original web player](https://carozerra.yousufkhan.uk/) ·
+[MIT license and original copyright notice](./LICENSE)
+
+This fork focuses on the Windows desktop experience. It adds six themed
+presets for the 83-clip library, Windows volume and media controls, a scrolling
+track title, and a live dot-matrix spectrum.
+
 <p align="center">
-  <a href="https://github.com/youxufkhan/carozerra/releases/latest"><img src="https://img.shields.io/github/v/release/youxufkhan/carozerra?label=release&color=12e0ff" alt="Latest release"></a>
-  <a href="https://carozerra.yousufkhan.uk/"><img src="https://img.shields.io/badge/demo-live-12e0ff" alt="Live demo"></a>
+  <a href="https://github.com/youxufkhan/carozerra/releases/latest"><img src="https://img.shields.io/github/v/release/youxufkhan/carozerra?label=upstream%20release&color=12e0ff" alt="Latest upstream release"></a>
+  <a href="https://carozerra.yousufkhan.uk/"><img src="https://img.shields.io/badge/upstream%20demo-live-12e0ff" alt="Original web demo"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/youxufkhan/carozerra?color=12e0ff" alt="License"></a>
 </p>
 
@@ -135,14 +150,16 @@ controls wired to real actions.
 
 | Control | Action |
 |---|---|
-| **Presets 1–6** | switch animation (first six clips) |
+| **Presets 1–6** | Movies, Backgrounds, Stills, Level Meters, Color Movies, and Color Scenes |
 | **Left knob** | drag to rotate / scroll wheel → **system volume** |
 | **Right nav knob** | left/right = prev/next clip · up/down = animation speed |
 | **FUNC** (by the display) | toggle retro glow |
 | **ESC** (top-right) | quit |
 | drag body / edges | move / resize the window (aspect-locked) |
 
-Keyboard: `←→` clip, `↑↓` speed, `F` glow, `1–6`, `F1` control map, `Esc`.
+Press the same preset again to cycle within its theme. Hover over a preset to see its name and clip count.
+
+Keyboard controls include left/right for clips, up/down for speed, F for glow, 1?6 for themes, F1 for the control map, and Esc to close. On Windows, Ctrl+Left and Ctrl+Right change music tracks.
 
 The control map above is also shown on the faceplate for a few seconds at
 launch, and `F1` brings it back. `Esc` closes it rather than quitting, so
@@ -163,9 +180,7 @@ sudo apt install python3-pyqt6 python3-pil
 python3 carozerra.py
 ```
 
-System volume uses `wpctl` (PipeWire) with a `pactl` fallback. All 8
-animations are preloaded from `assets/` — no drag-drop or upload in the
-desktop app (that's a web-player-only feature).
+Linux system volume uses wpctl (PipeWire) with a pactl fallback. The desktop application bundles the full animation library and loads the selected clip on demand.
 
 ### Windows (beta)
 
@@ -176,7 +191,7 @@ SmartScreen warning — the binary isn't code-signed (see below).
 **Or build it yourself:**
 
 ```powershell
-pip install PyQt6 pillow pyinstaller
+pip install --only-binary=:all: -r packaging/requirements-windows.txt
 python packaging/make-ico.py            # icon, generated from the faceplate art
 pyinstaller --clean --noconfirm packaging/carozerra.spec
 dist\carozerra.exe
@@ -190,19 +205,13 @@ interactive launch that has to survive, own a top-level window, and be
 screenshotted. `release.yml` runs the same sequence again before attaching
 the `.exe` to a tagged release.
 
-Why beta, not a full release:
+On Windows, the volume knob controls the default audio output. The navigation knob and AUDIO button send Windows media keys to the active player.
 
-- **The volume knob does nothing.** It drives `wpctl`/`pactl`, neither of
-  which exists on Windows, so `get_volume()` returns a fixed 50 and the knob
-  turns while lying. Needs either `pycaw` or an explicit disable.
-- **The exe is unsigned**, so SmartScreen will warn, and antivirus false
-  positives on PyInstaller output are common. (UPX compression is off in the
-  spec for the same reason.) Code signing costs money; not done yet.
+- Press the bottom-right MODE button or T to toggle the looping track title.
+- Press the left EQ button or E to toggle the live spectrum from the default Windows playback device. The spectrum uses speaker output, without microphone access or saving audio.
+- FUNC toggles glow for animations, the title, and the spectrum.
 
-It is large (46.7 MB, because a onefile PyQt6 bundle carries all of Qt) but
-otherwise works: CI's launch screenshot shows DWM compositing the frameless
-translucent window correctly with a clip playing, and the author has run it
-by hand on a real Windows machine, resize and HiDPI included.
+The beta executable is unsigned and includes Qt and the bundled animation library. Use a shortcut to dist/carozerra.exe to reopen a local build.
 
 Geometry (screen rect, knob centers, button hitboxes) lives in the `G` dict
 at the top of `carozerra.py` as fractions of the faceplate, so it scales with
