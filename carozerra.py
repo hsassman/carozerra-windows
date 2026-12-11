@@ -172,7 +172,6 @@ ZOOM_STEP = 1.10
 OEL_WIDTH, OEL_HEIGHT = 512, 128
 DOT_PITCH = 4
 TITLE_SPEED = 160  # OEL pixels per second
-TITLE_BLOOM_PAD = 24
 
 # ---- control-map overlay ----------------------------------------------------
 # The faceplate controls and keyboard shortcuts share a scrollable guide.
@@ -358,30 +357,14 @@ def make_oel_text(text):
     painter.drawText(1, math.ceil(metrics.ascent()), label)
     painter.end()
 
-    strip = QImage(mask.width() * DOT_PITCH + 2 * TITLE_BLOOM_PAD,
-                   mask.height() * DOT_PITCH + 2 * TITLE_BLOOM_PAD,
-                   QImage.Format.Format_RGBA8888)
-    strip.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(strip)
-    for y in range(mask.height()):
-        for x in range(mask.width()):
-            if mask.pixelColor(x, y).red() >= 128:
-                grain = ((x * 13) ^ (y * 17) ^ ((x + y) >> 1)) & 3
-                draw_oel_cell(painter, TITLE_BLOOM_PAD + x * DOT_PITCH,
-                              TITLE_BLOOM_PAD + y * DOT_PITCH, OEL_TITLE_CELLS[grain])
+    # Scale the solid glyph mask using nearest-neighbour sampling.
+    painter = QPainter(mask)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+    painter.fillRect(mask.rect(), QColor(109, 235, 235))
     painter.end()
-
-    # Only the lit letter cells contribute light. Cache tight phosphor spill
-    # and a softer halo together, leaving the unlit panel out of the blur.
-    size = strip.width(), strip.height()
-    rgba = Image.frombytes("RGBA", size, strip.constBits().asstring(strip.sizeInBytes()))
-    mask = rgba.getchannel("A")
-    tight = mask.filter(ImageFilter.GaussianBlur(2.2)).point(lambda v: int(v * .95))
-    soft = mask.filter(ImageFilter.GaussianBlur(7)).point(lambda v: int(v * .60))
-    halo = Image.new("RGBA", size, (8, 157, 179))
-    halo.putalpha(ImageChops.add(tight, soft))
-    bloom = QImage(halo.tobytes(), *size, QImage.Format.Format_RGBA8888).copy()
-    return strip, bloom
+    return mask.scaled(mask.width() * DOT_PITCH, mask.height() * DOT_PITCH,
+                       Qt.AspectRatioMode.IgnoreAspectRatio,
+                       Qt.TransformationMode.FastTransformation)
 
 
 class Stereo(QWidget):
@@ -527,7 +510,6 @@ class Stereo(QWidget):
         self._oel_panel = make_oel_panel()
         self._track_title = ""
         self._title_strip = None
-        self._title_bloom = None
         self._title_query = None
         self._spectrum = None
         self._overlay_enabled = False
@@ -829,24 +811,19 @@ class Stereo(QWidget):
         p.restore()
 
     def _title_frame(self):
-        frame = self._oel_panel.copy()
+        frame = QImage(OEL_WIDTH, OEL_HEIGHT, QImage.Format.Format_RGB32)
+        frame.fill(Qt.GlobalColor.black)
         if self._title_strip is None:
             return frame
         strip = self._title_strip
         if self._track_title:
             distance = int((monotonic() - self._title_started) * TITLE_SPEED / DOT_PITCH) * DOT_PITCH
-            x = OEL_WIDTH - TITLE_BLOOM_PAD - distance % (OEL_WIDTH + strip.width() - 2 * TITLE_BLOOM_PAD)
+            x = OEL_WIDTH - distance % (OEL_WIDTH + strip.width())
         else:
             x = ((OEL_WIDTH - strip.width()) // (2 * DOT_PITCH)) * DOT_PITCH
         y = ((OEL_HEIGHT - strip.height()) // (2 * DOT_PITCH)) * DOT_PITCH
         painter = QPainter(frame)
-        if self.glow:
-            painter.drawImage(x, y, self._title_bloom)
         painter.drawImage(x, y, strip)
-        # Faint phosphor raster and irregular lit-cell texture match the
-        # granular OEL finish of the spectrum and source animations.
-        for line_y in range(0, OEL_HEIGHT, DOT_PITCH * 2):
-            painter.fillRect(0, line_y, OEL_WIDTH, 1, QColor(0, 0, 0, 34))
         painter.end()
         return frame
 
@@ -1084,7 +1061,6 @@ class Stereo(QWidget):
         if destination == "title":
             self._track_title = ""
             self._title_strip = None
-            self._title_bloom = None
             self._next_title_query = 0
         else:
             self._bars = [0.0] * BAND_COUNT
@@ -1138,7 +1114,7 @@ class Stereo(QWidget):
         self._next_title_query = now + 2
         if title != self._track_title or self._title_strip is None:
             self._track_title = title
-            self._title_strip, self._title_bloom = make_oel_text(title[:240] or "NO TRACK")
+            self._title_strip = make_oel_text(title[:240] or "NO TRACK")
             self._title_started = now
 
     def closeEvent(self, event):
