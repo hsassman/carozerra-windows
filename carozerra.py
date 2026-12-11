@@ -876,8 +876,15 @@ class Stereo(QWidget):
             for segment in range(segments):
                 y = (segments - 1 - segment) * DOT_PITCH
                 intensity = 76 + segment * 2
-                colors = tuple(color.lighter(intensity) for color in bar_colors)
-                cells.fillRect(0, y, 20, DOT_PITCH, colors[0])
+                color = bar_colors[0].lighter(intensity)
+                cells.fillRect(0, y, 20, DOT_PITCH, color)
+                # Concentrate the dark sockets in the bottom third. The
+                # cropped strip anchors them to the baseline as levels change.
+                depth = max(0.0, 1 - segment / (segments / 3))
+                if depth:
+                    opacity = round(255 * depth * depth * (3 - 2 * depth))
+                    for dot_x in range(1 + 2 * (segment % 2), 20, DOT_PITCH):
+                        cells.fillRect(dot_x, y + 2, 1, 1, QColor(0, 0, 0, opacity))
             cells.end()
         for band, (level, peak) in enumerate(zip(self._bars, self._bar_peaks)):
             lit = min(segments, max(0, round(level * segments)))
@@ -888,12 +895,12 @@ class Stereo(QWidget):
                                   0, segments * DOT_PITCH - height, 20, height)
             cap = min(segments, max(0, round(peak * segments)))
             if cap:
-                painter.fillRect(x, 116 - cap * DOT_PITCH, 20, DOT_PITCH, peak_colors[0])
+                painter.fillRect(x, 116 - cap * DOT_PITCH, 20, DOT_PITCH, peak_colors[1])
             painter.fillRect(x, 120, 19, 2, QColor(32, 85, 91))
         painter.end()
         lit = Image.frombytes("RGB", (frame.width(), frame.height()),
                               frame.constBits().asstring(frame.sizeInBytes()))
-        return dot_matrix_image(phosphor_glow(lit) if self.glow else lit)
+        return pil_to_qimage(phosphor_glow(lit)) if self.glow else frame
 
     def _draw_knob(self, p, fr):
         cx = fr.x() + G["lknob"][0] * fr.width()
