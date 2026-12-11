@@ -26,15 +26,15 @@ body:has(#player:not([hidden])) #message:not(:empty){position:fixed;bottom:env(s
 <form id="pair"><h2>Pair with your PC</h2><p>Press F5 on the stereo to see your pairing key.</p>
 <label for="key">Pairing key</label><input id="key" required type="password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
 <label><input type="checkbox" id="show"> Show key</label><button class="connect">Connect</button></form>
-<section id="player" hidden aria-label="Live Pioneer faceplate"><img id="face" alt="Interactive Pioneer stereo. Drag the left knob vertically for volume. Tap MODE for the track title." draggable="false"></section>
+<section id="player" hidden aria-label="Live Pioneer faceplate"><canvas id="face" width="960" height="310" aria-label="Interactive Pioneer stereo"></canvas></section>
 <p role="status" id="message"></p>
 <script>
 const el=id=>document.getElementById(id);
 let token='',busy=false,stored=false;
 try{token=localStorage.getItem('pair')||'';stored=Boolean(token)}catch{}
-async function request(path,method='GET'){
+async function request(path,method='GET', extra={}){
  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
- try{return await fetch(path,{method,headers:{Authorization:'Bearer '+token},signal:controller.signal})}
+ try{return await fetch(path,{method,headers:{Authorization:'Bearer '+token,...extra},signal:controller.signal})}
  finally{clearTimeout(timer)}
 }
 function offline(){el('message').textContent='PC unavailable. Check Tailscale and the widget.';el('face').style.opacity='.6'}
@@ -59,7 +59,7 @@ async function refresh(){
 el('pair').onsubmit=e=>{e.preventDefault();if(busy)return;token=el('key').value.trim();stored=false;if(!token){el('message').textContent='Enter your pairing key.';el('key').focus();return}el('message').textContent='Connecting…';refresh()};
 el('show').onchange=e=>el('key').type=e.target.checked?'text':'password';
 async function send(action){try{if(!(await request('/control/'+action,'POST')).ok)throw Error()}catch{offline()}}
-let point=null, frameUrl='';
+let point=null, base='new';
 const face=el('face');
 face.onpointerdown=e=>{
  if(!e.isPrimary || e.button!==0)return;
@@ -80,15 +80,18 @@ async function frame(){
  let interval=500;
  try{
   if(!document.hidden && !el('player').hidden){
-   const r=await request('/frame');
-   interval=65;
+   const r=await request('/frame','GET',{'X-Faceplate':base});
+   interval=42;
    if(r.status===200){
-    const next=URL.createObjectURL(await r.blob());
-    face.src=next;if(frameUrl)URL.revokeObjectURL(frameUrl);frameUrl=next;
+    const bitmap=await createImageBitmap(await r.blob());
+    const [x,y]=r.headers.get('X-Position').split(',').map(Number);
+    face.getContext('2d').drawImage(bitmap,x,y);
+    bitmap.close();
+    base=r.headers.get('X-Faceplate');
    }
   }
  }catch{offline()}finally{setTimeout(frame,Math.max(5,interval-(performance.now()-started)))}
 }
 frame();
-window.onpageshow=refresh;setInterval(()=>{if(!document.hidden && stored)refresh()},2000);
+window.onpageshow=()=>{base='new';refresh()};setInterval(()=>{if(!document.hidden && stored)refresh()},2000);
 </script></html>

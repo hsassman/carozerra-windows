@@ -3,7 +3,7 @@ import json
 import secrets
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 
 from pathlib import Path
 
@@ -18,13 +18,15 @@ def start(key, command):
         def log_message(self, *args):
             pass
 
-        def reply(self, code, body=b"", kind="text/plain"):
+        def reply(self, code, body=b"", kind="text/plain", headers=()):
             self.send_response(code)
             self.send_header("Content-Type", kind)
             if code != 204:
                 self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Frame-Options", "DENY")
+            for name, value in headers:
+                self.send_header(name, value)
             self.end_headers()
             if body:
                 self.wfile.write(body)
@@ -39,9 +41,20 @@ def start(key, command):
             elif self.path == "/faceplate":
                 self.reply(200, (ROOT / "web" / "pioneer.webp").read_bytes(), "image/webp")
             elif self.path == "/frame" and self.authorized():
-                self.server.frame_requested.set()
-                frame = self.server.frame
-                self.reply(200 if frame else 204, frame, "image/jpeg")
+                server = self.server
+                base = self.headers.get("X-Faceplate")
+                with server.ready:
+                    previous = server.sequence
+                    if base is None:
+                        server.full_requested.set()
+                    server.frame_requested.set()
+                    fresh = server.ready.wait_for(lambda: server.sequence != previous, timeout=1)
+                    version, full, patch, position = server.packet
+                if not fresh:
+                    return self.reply(204)
+                use_patch = base == version and patch
+                self.reply(200, patch if use_patch else full, "image/jpeg",
+                           (("X-Faceplate", version), ("X-Position", position if use_patch else "0,0")))
             elif self.path == "/state" and self.authorized():
                 self.reply(200, json.dumps(self.server.state).encode(), "application/json")
             else:
@@ -64,7 +77,10 @@ def start(key, command):
 
     server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
     server.frame_requested = Event()
-    server.frame = b""
+    server.full_requested = Event()
+    server.ready = Condition()
+    server.sequence = 0
+    server.packet = ("", b"", b"", "0,0")
     server.state = {"title": "", "volume": None}
     Thread(target=server.serve_forever, daemon=True).start()
     return server

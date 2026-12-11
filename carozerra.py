@@ -402,7 +402,7 @@ class Stereo(QWidget):
             self._next_title_query = 0
             self._remote_timer = QTimer(self)
             self._remote_timer.timeout.connect(self._publish_remote)
-            self._remote_timer.start(60)
+            self._remote_timer.start(30)
         QMessageBox.information(self, "Phone remote", "Pairing key: " + key +
                                 "\nRun tailscale serve --bg 8765 and open its HTTPS address on your phone.")
 
@@ -411,17 +411,46 @@ class Stereo(QWidget):
             self._refresh_title()
         if self._remote.frame_requested.is_set():
             self._remote.frame_requested.clear()
-            from PyQt6.QtCore import QBuffer, QIODevice
-            image = QImage(960, round(960 * BASE_H / BASE_W), QImage.Format.Format_RGB32)
-            image.fill(QColor("#000000"))
-            painter = QPainter(image)
-            self._paint_faceplate(painter, QRectF(image.rect()), image.width() / BASE_W)
+            server = self._remote
+            with server.ready:
+                legacy = server.full_requested.is_set()
+                server.full_requested.clear()
+            version, full, _, _ = server.packet
+            chrome = (self.vol, self.help_on)
+            width, height = 960, 310
+            x, y, w, h = G["screen"]
+            screen = QRectF(x * width, y * height, w * width, h * height)
+            if legacy or self.help_on or chrome != getattr(self, "_remote_chrome", None):
+                image = QImage(width, height, QImage.Format.Format_RGB32)
+                image.fill(QColor("#000000"))
+                painter = QPainter(image)
+                self._paint_faceplate(painter, QRectF(image.rect()), width / BASE_W)
+                painter.end()
+                full = self._remote_jpeg(image)
+                version = str(server.sequence + 1)
+                self._remote_chrome = chrome
+            # Paint only pixels fully inside the display. Its surrounding bezel stays cached.
+            rect = screen.toAlignedRect()
+            patch = QImage(rect.size(), QImage.Format.Format_RGB32)
+            patch.fill(QColor("#000000"))
+            painter = QPainter(patch)
+            painter.translate(-rect.x(), -rect.y())
+            self._draw_screen(painter, screen)
             painter.end()
-            buffer = QBuffer()
-            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            image.save(buffer, "JPEG", 77)
-            self._remote.frame = bytes(buffer.data())
+            data = b"" if self.help_on else self._remote_jpeg(patch)
+            with server.ready:
+                server.packet = version, full, data, f"{rect.x()},{rect.y()}"
+                server.sequence += 1
+                server.ready.notify_all()
         self._remote.state = {"title": self._track_title, "volume": self.vol}
+
+    @staticmethod
+    def _remote_jpeg(image):
+        from PyQt6.QtCore import QBuffer, QIODevice
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "JPEG", 77)
+        return bytes(buffer.data())
 
     def _remote_action(self, action):
         if action.startswith("touch/"):
