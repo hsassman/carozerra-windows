@@ -178,7 +178,7 @@ TITLE_SPEED = 112  # OEL pixels per second
 # The faceplate controls and keyboard shortcuts share a scrollable guide.
 DEFAULT_HOTKEY = "Ctrl+Alt+Space"
 HELP_GROUPS = (
-    ("FACEPLATE", (("PIONEER", "toggle this guide"),
+    ("FACEPLATE BUTTONS", (("PIONEER", "toggle this guide"),
                    ("PRESETS 1–6", "choose a theme; press again to cycle its animations"),
                    ("LEFT KNOB", "drag to set system volume; scroll for fine changes"),
                    ("NAV ← →", "previous / next music track" if WINDOWS else "previous / next animation"),
@@ -188,9 +188,9 @@ HELP_GROUPS = (
                        ("LEFT EQ", "show or hide the live audio spectrum")) if WINDOWS else ())),
                    ("FUNC", "toggle the phosphor glow effect"),
                    ("OPEN (beside ESC)", "lock / unlock faceplate position"),
-                   ("ESC BUTTON", "close the app (Esc closes the guide first)"),
+                   ("ESC BUTTON", "close the app"),
                    ("BODY / EDGE", "drag the body to move; drag an edge to resize"))),
-    ("SHORTCUTS", (("Ctrl + wheel", "scale around the pointer"),
+    ("KEYBOARD SHORTCUTS", (("Ctrl + wheel", "scale around the pointer"),
                    ("← / →", "previous / next animation"),
                    ("↑ / ↓", "animation speed"),
                    ("F", "toggle retro glow"),
@@ -558,6 +558,7 @@ class Stereo(QWidget):
         self.timer.start(1000 // self.fps)
 
         self.help_on = False
+        self._help_page = 0
         self._help_scroll = 0.0
         self._restore_window_geometry()
 
@@ -926,13 +927,13 @@ class Stereo(QWidget):
 
         pad, gkd, gcol, rowh = fs * 1.1, fs * 0.9, fs * 2.0, fs * 1.45
         cols, rows = [], 0
-        groups = HELP_GROUPS
+        groups = (HELP_GROUPS[self._help_page],)
         if WINDOWS and hasattr(self, "_global_hotkey"):
             groups = tuple(
                 (name, tuple((key, "show / hide: " + self._global_hotkey.sequence)
                              if key == "GLOBAL" else (key, desc)
                              for key, desc in items))
-                for name, items in HELP_GROUPS
+                for name, items in groups
             )
         for name, items in groups:
             kw = max(mk.horizontalAdvance(k) for k, _ in items)
@@ -940,14 +941,8 @@ class Stereo(QWidget):
             cols.append((name, items, kw,
                          max(kw + gkd + dw, mk.horizontalAdvance(name))))
             rows = max(rows, len(items))
-        if sum(col[3] for col in cols) + gcol + 2 * pad > fr.width():
-            items = tuple(item for _, group in groups for item in group)
-            kw = max(mk.horizontalAdvance(key) for key, _ in items)
-            dw = max(md.horizontalAdvance(desc) for _, desc in items)
-            cols = [("CONTROLS", items, kw, kw + gkd + dw)]
-            rows = len(items)
-        title = "CAROZERRA — CONTROLS"
-        foot = "Pioneer logo or F1 to close · Scroll or PgUp/PgDn for more"
+        title = "CAROZERRA"
+        foot = "Logo: buttons   F1: shortcuts   |   Scroll for more"
         inner_w = max(sum(c[3] for c in cols) + gcol * (len(cols) - 1),
                       mt.horizontalAdvance(title), mf.horizontalAdvance(foot))
         content_height = (rows + 1) * rowh
@@ -961,7 +956,7 @@ class Stereo(QWidget):
         viewport = QRectF(left + pad, top + heading, inner_w, height - heading - footer)
         max_scroll = max(0, content_height - viewport.height())
         if not max_scroll:
-            foot = "Pioneer logo or F1 to close"
+            foot = "Logo: buttons   F1: shortcuts"
         return dict(fs=fs, row=f_row, key=f_key, ttl=f_ttl, ft=f_ft, md=md,
                     mt=mt, mf=mf, pad=pad, gkd=gkd, gcol=gcol, rowh=rowh,
                     cols=cols, title=title, foot=foot, box=box,
@@ -1024,8 +1019,12 @@ class Stereo(QWidget):
             self.help_on = False
             self.update()
 
-    def _toggle_help(self):
-        self._hide_help() if self.help_on else self._show_help()
+    def _toggle_help(self, page=0):
+        if self.help_on and self._help_page == page:
+            self._hide_help()
+        else:
+            self._help_page = page
+            self._show_help()
 
     def _scroll_help(self, steps):
         layout = self._help_layout(*self.fit())
@@ -1360,7 +1359,7 @@ class Stereo(QWidget):
             if not e.isAutoRepeat():
                 if self._compact_mode:
                     self._toggle_compact()
-                self._toggle_help()
+                self._toggle_help(1)
             return
         if k == Qt.Key.Key_F3 and not e.isAutoRepeat():
             self._hide_help()
