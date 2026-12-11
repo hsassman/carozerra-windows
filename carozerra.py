@@ -171,7 +171,7 @@ EDGE = 8  # px border for resize grab
 ZOOM_STEP = 1.10
 OEL_WIDTH, OEL_HEIGHT = 512, 128
 DOT_PITCH = 4
-TITLE_SPEED = 160  # OEL pixels per second
+TITLE_SPEED = 112  # OEL pixels per second
 
 # ---- control-map overlay ----------------------------------------------------
 # The faceplate controls and keyboard shortcuts share a scrollable guide.
@@ -365,24 +365,24 @@ def make_oel_text(text):
         glyphs = glyphs.crop(bounds)
     width, height = glyphs.width * DOT_PITCH, glyphs.height * DOT_PITCH
     dots = glyphs.resize((width, height), Image.Resampling.NEAREST)
-    # Etch a one-pixel gap between cells, only inside the glyph silhouette.
-    from PIL import ImageDraw
-    grid = ImageDraw.Draw(dots)
-    for x in range(DOT_PITCH - 1, width, DOT_PITCH):
-        grid.line((x, 0, x, height), fill=0)
-    for y in range(DOT_PITCH - 1, height, DOT_PITCH):
-        grid.line((0, y, width, y), fill=0)
-
+    # Keep the glyph silhouette intact. A low-contrast vertical seam hints at
+    # the cell pitch without cutting dark scanlines through horizontal strokes.
     pad = 8
     lit = Image.new("RGB", (width + 2 * pad, height + 2 * pad))
-    color = Image.new("RGB", (1, height))
+    tile = Image.new("RGB", (DOT_PITCH, height))
+    top, bottom = (98, 224, 229), (35, 148, 161)
     for y in range(height):
-        row = y // DOT_PITCH
-        intensity = 126 - round(50 * row / max(1, glyphs.height - 1))
-        tint = OEL_BAR_BRIGHT[int(y % DOT_PITCH == 0)].lighter(intensity)
-        color.putpixel((0, y), tint.getRgb()[:3])
-    lit.paste(color.resize((width, height), Image.Resampling.NEAREST), (pad, pad), dots)
-    bloom = ImageChops.add(lit, lit.filter(ImageFilter.GaussianBlur(2.5)))
+        t = y / max(1, height - 1)
+        tint = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom))
+        for x in range(DOT_PITCH):
+            tile.putpixel((x, y), tint if x < DOT_PITCH - 1 else
+                          tuple(round(c * .94) for c in tint))
+    color = Image.new("RGB", (width, height))
+    for x in range(0, width, DOT_PITCH):
+        color.paste(tile, (x, 0))
+    lit.paste(color, (pad, pad), dots)
+    halo = lit.filter(ImageFilter.GaussianBlur(2.5)).point(lambda c: round(c * .30))
+    bloom = ImageChops.add(lit, halo)
 
     def to_qimage(image):
         return QImage(image.tobytes(), image.width, image.height, image.width * 3,
@@ -751,7 +751,7 @@ class Stereo(QWidget):
     def paintEvent(self, _):
         if self._compact_mode:
             p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._display_mode == "title")
             if self._display_mode == "title":
                 img = self._title_frame()
             elif self._display_mode == "spectrum":
@@ -797,7 +797,7 @@ class Stereo(QWidget):
         else:
             img = self.frames[self.frame]
         p.save(); p.setClipRect(rect)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._display_mode == "title")
         p.drawImage(rect, img)                       # crisp OEL pixels
         if self.glow and self._display_mode == "visuals":
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -844,15 +844,16 @@ class Stereo(QWidget):
         moving = strip.width() > OEL_WIDTH - gap
         if moving:
             elapsed = max(0, monotonic() - self._title_started - 1.0)
-            offset = 2 * int(elapsed * TITLE_SPEED / 2)
+            offset = elapsed * TITLE_SPEED
             x = gap // 2 - offset % (strip.width() + gap)
         else:
             x = (OEL_WIDTH - strip.width()) // 2
         y = ((OEL_HEIGHT - strip.height()) // (2 * DOT_PITCH)) * DOT_PITCH
         painter = QPainter(frame)
-        painter.drawImage(x, y, strip)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawImage(QPointF(x, y), strip)
         if moving:
-            painter.drawImage(x + strip.width() + gap, y, strip)
+            painter.drawImage(QPointF(x + strip.width() + gap, y), strip)
         painter.end()
         return frame
 
