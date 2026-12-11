@@ -163,7 +163,7 @@ Press the same preset again to cycle within its theme. Hover over a preset to se
 
 Keyboard controls include left/right for clips, up/down for speed, F for glow, 1?6 for themes, F1 for the control map, F3 for compact mode, and Esc to close. On Windows, Ctrl+Left and Ctrl+Right change music tracks.
 
-Click the Pioneer logo for the faceplate button guide, or press F1 for keyboard shortcuts. Repeat the same action to close its guide. At smaller sizes,
+Click the Pioneer logo or press F1 to open or close the guide. Faceplate buttons and keyboard shortcuts appear in two columns. At smaller sizes,
 scroll or use PgUp and PgDn to see the rest of the guide. Esc closes the guide first.
 
 **Install the `.deb`** (see [Releases](../../releases) for the latest build):

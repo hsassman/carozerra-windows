@@ -558,7 +558,6 @@ class Stereo(QWidget):
         self.timer.start(1000 // self.fps)
 
         self.help_on = False
-        self._help_page = 0
         self._help_scroll = 0.0
         self._restore_window_geometry()
 
@@ -867,41 +866,37 @@ class Stereo(QWidget):
         segments = 26
         bar_colors = OEL_BAR_BRIGHT if self.glow else OEL_BAR_CELL
         peak_colors = OEL_PEAK_BRIGHT if self.glow else OEL_PEAK_CELL
-        # A single strip supplies all twenty columns. Drawing a cropped strip
-        # per band preserves the segmented artwork at every signal level.
-        if getattr(self, "_meter_style", None) != self.glow:
-            self._meter_style = self.glow
-            self._meter_strip = QImage(20, segments * DOT_PITCH, QImage.Format.Format_ARGB32)
-            self._meter_strip.fill(Qt.GlobalColor.transparent)
-            cells = QPainter(self._meter_strip)
-            for segment in range(segments):
-                y = (segments - 1 - segment) * DOT_PITCH
-                intensity = 76 + segment * 2
-                color = bar_colors[0].lighter(intensity)
-                cells.fillRect(0, y, 20, DOT_PITCH, color)
-                # Concentrate the dark sockets in the bottom third. The
-                # cropped strip anchors them to the baseline as levels change.
-                depth = max(0.0, 1 - segment / (segments / 3))
-                if depth:
-                    opacity = round(255 * depth * depth * (3 - 2 * depth))
-                    for dot_x in range(1 + 2 * (segment % 2), 20, DOT_PITCH):
-                        cells.fillRect(dot_x, y + 2, 1, 1, QColor(0, 0, 0, opacity))
-            cells.end()
         for band, (level, peak) in enumerate(zip(self._bars, self._bar_peaks)):
             lit = min(segments, max(0, round(level * segments)))
-            height = lit * DOT_PITCH
             x = 18 + band * 24
-            if height:
-                painter.drawImage(x, 116 - height, self._meter_strip,
-                                  0, segments * DOT_PITCH - height, 20, height)
             cap = min(segments, max(0, round(peak * segments)))
+            for segment in range(lit):
+                progress = segment / max(1, lit - 1)
+                tint = bar_colors[0].lighter(round(57 + 72 * progress))
+                y = 112 - segment * DOT_PITCH
+                # Each band has an independent pattern confined to its own
+                # five columns. Open up the pattern as the bar gets brighter.
+                dark_cell = (band * 3 + segment * 2 + band // 5) % 5
+                for column in range(5):
+                    color = tint
+                    if column == dark_cell and segment < lit / 2:
+                        color = tint.darker(round(250 - 235 * progress))
+                    painter.fillRect(x + column * DOT_PITCH, y, 3, 3, color)
             if cap:
-                painter.fillRect(x, 116 - cap * DOT_PITCH, 20, DOT_PITCH, peak_colors[1])
-            painter.fillRect(x, 120, 19, 2, QColor(32, 85, 91))
+                y = 112 - (cap - 1) * DOT_PITCH
+                for column in range(5):
+                    painter.fillRect(x + column * DOT_PITCH, y, 3, 3, peak_colors[1])
         painter.end()
-        lit = Image.frombytes("RGB", (frame.width(), frame.height()),
-                              frame.constBits().asstring(frame.sizeInBytes()))
-        return pil_to_qimage(phosphor_glow(lit)) if self.glow else frame
+        if not self.glow:
+            return frame
+        lit_image = Image.frombytes("RGB", (frame.width(), frame.height()),
+                                    frame.constBits().asstring(frame.sizeInBytes()))
+        bloom = phosphor_glow(lit_image)
+        # Keep a black separator between adjacent bars even with bloom on.
+        for band in range(len(self._bars) - 1):
+            separator = 18 + band * 24 + 21
+            bloom.paste((0, 0, 0), (separator, 0, separator + 2, frame.height()))
+        return pil_to_qimage(bloom)
 
     def _draw_knob(self, p, fr):
         cx = fr.x() + G["lknob"][0] * fr.width()
@@ -926,8 +921,8 @@ class Stereo(QWidget):
         mt, mf = QFontMetricsF(f_ttl), QFontMetricsF(f_ft)
 
         pad, gkd, gcol, rowh = fs * 1.1, fs * 0.9, fs * 2.0, fs * 1.45
-        cols, rows = [], 0
-        groups = (HELP_GROUPS[self._help_page],)
+        cols = []
+        groups = HELP_GROUPS
         if WINDOWS and hasattr(self, "_global_hotkey"):
             groups = tuple(
                 (name, tuple((key, "show / hide: " + self._global_hotkey.sequence)
@@ -935,17 +930,22 @@ class Stereo(QWidget):
                              for key, desc in items))
                 for name, items in groups
             )
-        for name, items in groups:
-            kw = max(mk.horizontalAdvance(k) for k, _ in items)
-            dw = max(md.horizontalAdvance(d) for _, d in items)
-            cols.append((name, items, kw,
-                         max(kw + gkd + dw, mk.horizontalAdvance(name))))
-            rows = max(rows, len(items))
         title = "CAROZERRA"
-        foot = "Logo: buttons   F1: shortcuts   |   Scroll for more"
-        inner_w = max(sum(c[3] for c in cols) + gcol * (len(cols) - 1),
-                      mt.horizontalAdvance(title), mf.horizontalAdvance(foot))
-        content_height = (rows + 1) * rowh
+        foot = "Logo or F1 to close"
+        inner_w = fr.width() - 4 * pad
+        column_width = (inner_w - gcol) / 2
+        wrap = int(Qt.TextFlag.TextWordWrap)
+        content_height = 0
+        for name, items in groups:
+            entries = []
+            for key, desc in items:
+                bounds = QRectF(0, 0, column_width, 1000)
+                label_height = mk.boundingRect(bounds, wrap, key).height()
+                desc_height = md.boundingRect(bounds, wrap, desc).height()
+                entries.append((key, desc, label_height, desc_height))
+            cols.append((name, entries))
+            content_height = max(content_height, rowh + sum(
+                label_h + desc_h + fs * .45 for _, _, label_h, desc_h in entries))
         heading = pad + mt.height() + fs * .6
         footer = pad + mf.height() + fs * .6
         width = inner_w + 2 * pad
@@ -955,11 +955,11 @@ class Stereo(QWidget):
         box = QRectF(left, top, width, height)
         viewport = QRectF(left + pad, top + heading, inner_w, height - heading - footer)
         max_scroll = max(0, content_height - viewport.height())
-        if not max_scroll:
-            foot = "Logo: buttons   F1: shortcuts"
+        if max_scroll:
+            foot += "  |  Scroll for more"
         return dict(fs=fs, row=f_row, key=f_key, ttl=f_ttl, ft=f_ft, md=md,
                     mt=mt, mf=mf, pad=pad, gkd=gkd, gcol=gcol, rowh=rowh,
-                    cols=cols, title=title, foot=foot, box=box,
+                    cols=cols, column_width=column_width, wrap=wrap, title=title, foot=foot, box=box,
                     viewport=viewport, max_scroll=max_scroll)
 
     def _draw_help(self, p, fr, s):
@@ -986,18 +986,19 @@ class Stereo(QWidget):
         y = viewport.top() - scroll
 
         gx = x
-        for name, items, kw, gw in L["cols"]:
+        for name, entries in L["cols"]:
             ry = y
+            cw = L["column_width"]
             p.setFont(L["key"]); p.setPen(HELP_HDR)
             p.drawText(QPointF(gx, ry + asc), name)
             ry += L["rowh"]
-            for k, d in items:
+            for key, desc, label_h, desc_h in entries:
                 p.setFont(L["key"]); p.setPen(HELP_OEL)
-                p.drawText(QPointF(gx, ry + asc), k)
+                p.drawText(QRectF(gx, ry, cw, label_h), L["wrap"], key)
                 p.setFont(L["row"]); p.setPen(HELP_TXT)
-                p.drawText(QPointF(gx + kw + L["gkd"], ry + asc), d)
-                ry += L["rowh"]
-            gx += gw + L["gcol"]
+                p.drawText(QRectF(gx, ry + label_h, cw, desc_h), L["wrap"], desc)
+                ry += label_h + desc_h + L["fs"] * .45
+            gx += cw + L["gcol"]
 
         p.restore()
         if L["max_scroll"]:
@@ -1019,12 +1020,8 @@ class Stereo(QWidget):
             self.help_on = False
             self.update()
 
-    def _toggle_help(self, page=0):
-        if self.help_on and self._help_page == page:
-            self._hide_help()
-        else:
-            self._help_page = page
-            self._show_help()
+    def _toggle_help(self):
+        self._hide_help() if self.help_on else self._show_help()
 
     def _scroll_help(self, steps):
         layout = self._help_layout(*self.fit())
@@ -1359,7 +1356,7 @@ class Stereo(QWidget):
             if not e.isAutoRepeat():
                 if self._compact_mode:
                     self._toggle_compact()
-                self._toggle_help(1)
+                self._toggle_help()
             return
         if k == Qt.Key.Key_F3 and not e.isAutoRepeat():
             self._hide_help()
