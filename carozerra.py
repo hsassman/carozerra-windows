@@ -35,6 +35,7 @@ Native PyQt6 — reuses decode_lkd() from decode.py for decoding only.
 Run with `--selftest <out.png>` to render a single frame and exit; CI uses it
 to prove a packaged build actually draws (see packaging/smoke-windows.ps1).
 """
+from functools import lru_cache
 import math
 import os
 import re
@@ -321,24 +322,26 @@ def pil_to_qimage(pil):
                   QImage.Format.Format_RGB888).copy()
 
 
-def make_oel_panel():
-    panel = QImage(OEL_WIDTH, OEL_HEIGHT, QImage.Format.Format_RGB32)
-    panel.fill(OEL_BLACK)
-    painter = QPainter(panel)
-    sockets = [QColor(value, value, value) for value in range(5, 13)]
-    for y in range(0, OEL_HEIGHT, DOT_PITCH):
-        for x in range(0, OEL_WIDTH, DOT_PITCH):
-            grain = ((x // DOT_PITCH * 31) ^ (y // DOT_PITCH * 17) ^ ((x + y) >> 4)) & 7
-            painter.fillRect(x, y, 3, 3, sockets[grain])
-    painter.end()
-    return panel
+def phosphor_glow(lit):
+    core = lit.filter(ImageFilter.GaussianBlur(2.5)).point(lambda c: round(c * .85))
+    spill = lit.filter(ImageFilter.GaussianBlur(8)).point(lambda c: round(c * .50))
+    return ImageChops.screen(ImageChops.screen(lit, core), spill)
 
 
-def draw_oel_cell(painter, x, y, colors):
-    core, edge = colors
-    painter.fillRect(x, y, 3, 3, core)
-    painter.fillRect(x, y, 3, 1, edge)
-    painter.fillRect(x, y + 1, 1, 1, edge)
+@lru_cache(maxsize=4)
+def matrix_mask(width, height):
+    rows = [bytes(255 if y % DOT_PITCH == 2 and x % DOT_PITCH == 1 + 2 * (y // DOT_PITCH % 2)
+                  else 0 for x in range(width)) for y in range(2 * DOT_PITCH)]
+    return Image.frombytes("L", (width, height), b"".join(rows[y % len(rows)] for y in range(height)))
+
+
+def dot_matrix_image(image):
+    # Isolated single-pixel sockets leave the surrounding strokes connected.
+    # Offset alternate rows to avoid a checkerboard of equally sized squares.
+    mask = matrix_mask(image.width, image.height)
+    image.paste((0, 0, 0), mask=mask)
+    return QImage(image.tobytes(), image.width, image.height, image.width * 3,
+                  QImage.Format.Format_RGB888).copy()
 
 
 def make_oel_text(text):
@@ -386,15 +389,8 @@ def make_oel_text(text):
     lit.paste(color, (pad, pad), dots)
     # Screen blend, as on the preset faces: a tight phosphor core and a
     # wider diffuse spill, both driven by the actual brightness of the cells.
-    core = lit.filter(ImageFilter.GaussianBlur(2.5)).point(lambda c: round(c * .85))
-    spill = lit.filter(ImageFilter.GaussianBlur(8)).point(lambda c: round(c * .50))
-    bloom = ImageChops.screen(ImageChops.screen(lit, core), spill)
-
-    def to_qimage(image):
-        return QImage(image.tobytes(), image.width, image.height, image.width * 3,
-                      QImage.Format.Format_RGB888).copy()
-
-    return to_qimage(lit), to_qimage(bloom)
+    bloom = phosphor_glow(lit)
+    return dot_matrix_image(lit), dot_matrix_image(bloom)
 
 
 class Stereo(QWidget):
@@ -537,7 +533,8 @@ class Stereo(QWidget):
         self._drag_knob = False
         self.status_message = ""
         self._display_mode = "visuals"
-        self._oel_panel = make_oel_panel()
+        self._oel_panel = QImage(OEL_WIDTH, OEL_HEIGHT, QImage.Format.Format_RGB888)
+        self._oel_panel.fill(Qt.GlobalColor.black)
         self._track_title = ""
         self._title_strip = None
         self._title_query = None
@@ -880,8 +877,7 @@ class Stereo(QWidget):
                 y = (segments - 1 - segment) * DOT_PITCH
                 intensity = 76 + segment * 2
                 colors = tuple(color.lighter(intensity) for color in bar_colors)
-                for column in range(5):
-                    draw_oel_cell(cells, column * DOT_PITCH, y, colors)
+                cells.fillRect(0, y, 20, DOT_PITCH, colors[0])
             cells.end()
         for band, (level, peak) in enumerate(zip(self._bars, self._bar_peaks)):
             lit = min(segments, max(0, round(level * segments)))
@@ -892,12 +888,12 @@ class Stereo(QWidget):
                                   0, segments * DOT_PITCH - height, 20, height)
             cap = min(segments, max(0, round(peak * segments)))
             if cap:
-                for column in range(5):
-                    draw_oel_cell(painter, x + column * DOT_PITCH,
-                                  116 - cap * DOT_PITCH, peak_colors)
+                painter.fillRect(x, 116 - cap * DOT_PITCH, 20, DOT_PITCH, peak_colors[0])
             painter.fillRect(x, 120, 19, 2, QColor(32, 85, 91))
         painter.end()
-        return frame
+        lit = Image.frombytes("RGB", (frame.width(), frame.height()),
+                              frame.constBits().asstring(frame.sizeInBytes()))
+        return dot_matrix_image(phosphor_glow(lit) if self.glow else lit)
 
     def _draw_knob(self, p, fr):
         cx = fr.x() + G["lknob"][0] * fr.width()
