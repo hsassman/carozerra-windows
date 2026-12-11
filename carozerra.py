@@ -403,8 +403,18 @@ class Stereo(QWidget):
             self._remote_timer = QTimer(self)
             self._remote_timer.timeout.connect(self._publish_remote)
             self._remote_timer.start(30)
-        QMessageBox.information(self, "Phone remote", "Pairing key: " + key +
-                                "\nRun tailscale serve --bg 8765 and open its HTTPS address on your phone.")
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Phone remote")
+        dialog.setText("Pairing key: " + key)
+        dialog.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        dialog.setInformativeText("Open your Tailscale Serve address on your phone. "
+                                  "For first-time setup, run tailscale serve --bg 8765.")
+        copy = dialog.addButton("Copy pairing key", QMessageBox.ButtonRole.ActionRole)
+        dialog.addButton(QMessageBox.StandardButton.Close)
+        dialog.exec()
+        if dialog.clickedButton() is copy:
+            QApplication.clipboard().setText(key)
+
 
     def _publish_remote(self):
         if self._display_mode != "title":
@@ -889,6 +899,12 @@ class Stereo(QWidget):
             cols.append((name, items, kw,
                          max(kw + gkd + dw, mk.horizontalAdvance(name))))
             rows = max(rows, len(items))
+        if sum(col[3] for col in cols) + gcol + 2 * pad > fr.width():
+            items = tuple(item for _, group in groups for item in group)
+            kw = max(mk.horizontalAdvance(key) for key, _ in items)
+            dw = max(md.horizontalAdvance(desc) for _, desc in items)
+            cols = [("CONTROLS", items, kw, kw + gkd + dw)]
+            rows = len(items)
         title = "CAROZERRA — CONTROLS"
         foot = "Pioneer logo or F1 to close · Scroll or PgUp/PgDn for more"
         inner_w = max(sum(c[3] for c in cols) + gcol * (len(cols) - 1),

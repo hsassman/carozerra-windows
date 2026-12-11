@@ -32,9 +32,13 @@ body:has(#player:not([hidden])) #message:not(:empty){position:fixed;bottom:env(s
 const el=id=>document.getElementById(id);
 let token='',busy=false,stored=false;
 try{token=localStorage.getItem('pair')||'';stored=Boolean(token)}catch{}
-async function request(path,method='GET', extra={}){
+async function request(path,method='GET', extra={},read=null){
  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
- try{return await fetch(path,{method,headers:{Authorization:'Bearer '+token,...extra},signal:controller.signal})}
+ try{
+  const response=await fetch(path,{method,headers:{Authorization:'Bearer '+token,...extra},signal:controller.signal});
+  const body=response.status===200 && read ? await read(response) : null;
+  return {status:response.status,ok:response.ok,headers:response.headers,body};
+ }
  finally{clearTimeout(timer)}
 }
 function offline(){el('message').textContent='PC unavailable. Check Tailscale and the widget.';el('face').style.opacity='.6'}
@@ -42,14 +46,13 @@ async function refresh(){
  if(busy||!token)return;
  busy=true;el('pair').querySelector('button').disabled=true;
  try{
-  const r=await request('/state');
+  const r=await request('/state','GET',{},response=>response.json());
   if(r.status===403){
    token='';stored=false;try{localStorage.removeItem('pair')}catch{}
    el('player').hidden=true;el('pair').hidden=false;
    el('message').textContent='Key did not match. Check the key shown by F5.';return;
   }
   if(!r.ok)throw Error();
-  await r.json();
   stored=true;
   try{localStorage.setItem('pair',token)}catch{}
   el('pair').hidden=true;el('player').hidden=false;el('face').style.opacity='1';
@@ -80,10 +83,10 @@ async function frame(){
  let interval=500;
  try{
   if(!document.hidden && !el('player').hidden){
-   const r=await request('/frame','GET',{'X-Faceplate':base});
+   const r=await request('/frame','GET',{'X-Faceplate':base},response=>response.blob());
    interval=42;
    if(r.status===200){
-    const bitmap=await createImageBitmap(await r.blob());
+    const bitmap=await createImageBitmap(r.body);
     const [x,y]=r.headers.get('X-Position').split(',').map(Number);
     face.getContext('2d').drawImage(bitmap,x,y);
     bitmap.close();
@@ -93,5 +96,9 @@ async function frame(){
  }catch{offline()}finally{setTimeout(frame,Math.max(5,interval-(performance.now()-started)))}
 }
 frame();
-window.onpageshow=()=>{base='new';refresh()};setInterval(()=>{if(!document.hidden && stored)refresh()},2000);
+function resume(){base='new';point=null;refresh()}
+window.onpageshow=resume;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume()});
+window.addEventListener('online',resume);
+setInterval(()=>{if(!document.hidden && stored)refresh()},2000);
 </script></html>
