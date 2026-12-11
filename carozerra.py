@@ -344,7 +344,7 @@ def draw_oel_cell(painter, x, y, colors):
 def make_oel_text(text):
     font = QFont("Consolas")
     font.setBold(True)
-    font.setPixelSize(22)
+    font.setPixelSize(42)
     font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
     metrics = QFontMetricsF(font)
     label = text.upper()
@@ -353,16 +353,12 @@ def make_oel_text(text):
     mask.fill(Qt.GlobalColor.black)
     painter = QPainter(mask)
     painter.setFont(font)
-    painter.setPen(Qt.GlobalColor.white)
+    painter.setPen(QColor(109, 235, 235))
     painter.drawText(1, math.ceil(metrics.ascent()), label)
     painter.end()
 
-    # Scale the solid glyph mask using nearest-neighbour sampling.
-    painter = QPainter(mask)
-    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
-    painter.fillRect(mask.rect(), QColor(109, 235, 235))
-    painter.end()
-    return mask.scaled(mask.width() * DOT_PITCH, mask.height() * DOT_PITCH,
+    # A 2x source pixel matches the 256x64 preset artwork on the 512x128 panel.
+    return mask.scaled(mask.width() * 2, mask.height() * 2,
                        Qt.AspectRatioMode.IgnoreAspectRatio,
                        Qt.TransformationMode.FastTransformation)
 
@@ -816,14 +812,19 @@ class Stereo(QWidget):
         if self._title_strip is None:
             return frame
         strip = self._title_strip
-        if self._track_title:
-            distance = int((monotonic() - self._title_started) * TITLE_SPEED / DOT_PITCH) * DOT_PITCH
-            x = OEL_WIDTH - distance % (OEL_WIDTH + strip.width())
+        gap = 32
+        moving = strip.width() > OEL_WIDTH - gap
+        if moving:
+            elapsed = max(0, monotonic() - self._title_started - 1.0)
+            offset = 2 * int(elapsed * TITLE_SPEED / 2)
+            x = gap // 2 - offset % (strip.width() + gap)
         else:
-            x = ((OEL_WIDTH - strip.width()) // (2 * DOT_PITCH)) * DOT_PITCH
+            x = (OEL_WIDTH - strip.width()) // 2
         y = ((OEL_HEIGHT - strip.height()) // (2 * DOT_PITCH)) * DOT_PITCH
         painter = QPainter(frame)
         painter.drawImage(x, y, strip)
+        if moving:
+            painter.drawImage(x + strip.width() + gap, y, strip)
         painter.end()
         return frame
 
@@ -833,17 +834,33 @@ class Stereo(QWidget):
         segments = 26
         bar_colors = OEL_BAR_BRIGHT if self.glow else OEL_BAR_CELL
         peak_colors = OEL_PEAK_BRIGHT if self.glow else OEL_PEAK_CELL
-        for band, (level, peak) in enumerate(zip(self._bars, self._bar_peaks)):
-            lit = round(level * segments)
-            cap = round(peak * segments) - 1
-            x = 16 + band * 6 * DOT_PITCH
-            for segment in range(max(lit, cap + 1)):
-                if segment >= lit and segment != cap:
-                    continue
-                colors = peak_colors if segment == cap else bar_colors
-                y = 112 - segment * DOT_PITCH
+        # A single strip supplies all twenty columns. Drawing a cropped strip
+        # per band preserves the segmented artwork at every signal level.
+        if getattr(self, "_meter_style", None) != self.glow:
+            self._meter_style = self.glow
+            self._meter_strip = QImage(20, segments * DOT_PITCH, QImage.Format.Format_ARGB32)
+            self._meter_strip.fill(Qt.GlobalColor.transparent)
+            cells = QPainter(self._meter_strip)
+            for segment in range(segments):
+                y = (segments - 1 - segment) * DOT_PITCH
+                intensity = 76 + segment * 2
+                colors = tuple(color.lighter(intensity) for color in bar_colors)
                 for column in range(5):
-                    draw_oel_cell(painter, x + column * DOT_PITCH, y, colors)
+                    draw_oel_cell(cells, column * DOT_PITCH, y, colors)
+            cells.end()
+        for band, (level, peak) in enumerate(zip(self._bars, self._bar_peaks)):
+            lit = min(segments, max(0, round(level * segments)))
+            height = lit * DOT_PITCH
+            x = 18 + band * 24
+            if height:
+                painter.drawImage(x, 116 - height, self._meter_strip,
+                                  0, segments * DOT_PITCH - height, 20, height)
+            cap = min(segments, max(0, round(peak * segments)))
+            if cap:
+                for column in range(5):
+                    draw_oel_cell(painter, x + column * DOT_PITCH,
+                                  116 - cap * DOT_PITCH, peak_colors)
+            painter.fillRect(x, 120, 19, 2, QColor(32, 85, 91))
         painter.end()
         return frame
 
@@ -1088,12 +1105,12 @@ class Stereo(QWidget):
                 velocity = self._peak_velocity[index]
                 velocity -= (1.8 + .09 * ((index * 7) % 9)) * dt
                 peak += velocity * dt
-                if peak <= bar:
+                if level > peak:
+                    peak = level
+                    velocity = .35 + .11 * ((index * 11) % 8)
+                elif peak <= bar:
                     peak = bar
                     velocity = max(.12, abs(velocity) * (.18 + .025 * (index % 7)))
-                if bar > peak:
-                    peak = bar
-                    velocity = .35 + .11 * ((index * 11) % 8)
                 self._bar_peaks[index] = peak
                 self._peak_velocity[index] = velocity
         self.update()
