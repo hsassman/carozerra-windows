@@ -210,7 +210,7 @@ On Windows, the volume knob controls the default audio output. The navigation kn
 
 - Press the bottom-right MODE button or T to toggle the looping track title.
 - Press the left EQ button or E to toggle the live spectrum from the default Windows playback device. The spectrum uses speaker output, without microphone access or saving audio.
-- FUNC toggles glow for animations and the spectrum. Track titles use solid cyan lettering on black.
+- FUNC toggles glow for animations, the spectrum, and scrolling titles. Title letters use cyan dot-matrix cells that darken toward the baseline.
 - Press F2 to keep the widget above other windows as a game overlay. Press F2 again to return it to normal z-order.
 - Press Ctrl+Alt+Space from anywhere to show or hide Carozerra without switching away from a game. This global shortcut can be unavailable if another app has registered it.
 - Press F3 to switch between the full faceplate and a compact display-only overlay. Drag the compact display to move it, double-click it or press F3 to expand it.

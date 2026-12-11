@@ -344,23 +344,51 @@ def draw_oel_cell(painter, x, y, colors):
 def make_oel_text(text):
     font = QFont("Consolas")
     font.setBold(True)
-    font.setPixelSize(42)
+    font.setPixelSize(22)
     font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
     metrics = QFontMetricsF(font)
     label = text.upper()
     mask = QImage(math.ceil(metrics.horizontalAdvance(label)) + 2,
-                  math.ceil(metrics.height()), QImage.Format.Format_RGB32)
-    mask.fill(Qt.GlobalColor.black)
+                  math.ceil(metrics.height()), QImage.Format.Format_Grayscale8)
+    mask.fill(0)
     painter = QPainter(mask)
     painter.setFont(font)
-    painter.setPen(QColor(109, 235, 235))
+    painter.setPen(Qt.GlobalColor.white)
     painter.drawText(1, math.ceil(metrics.ascent()), label)
     painter.end()
 
-    # A 2x source pixel matches the 256x64 preset artwork on the 512x128 panel.
-    return mask.scaled(mask.width() * 2, mask.height() * 2,
-                       Qt.AspectRatioMode.IgnoreAspectRatio,
-                       Qt.TransformationMode.FastTransformation)
+    glyphs = Image.frombytes("L", (mask.width(), mask.height()),
+                             mask.constBits().asstring(mask.sizeInBytes()),
+                             "raw", "L", mask.bytesPerLine(), 1)
+    bounds = glyphs.getbbox()
+    if bounds:
+        glyphs = glyphs.crop(bounds)
+    width, height = glyphs.width * DOT_PITCH, glyphs.height * DOT_PITCH
+    dots = glyphs.resize((width, height), Image.Resampling.NEAREST)
+    # Etch a one-pixel gap between cells, only inside the glyph silhouette.
+    from PIL import ImageDraw
+    grid = ImageDraw.Draw(dots)
+    for x in range(DOT_PITCH - 1, width, DOT_PITCH):
+        grid.line((x, 0, x, height), fill=0)
+    for y in range(DOT_PITCH - 1, height, DOT_PITCH):
+        grid.line((0, y, width, y), fill=0)
+
+    pad = 8
+    lit = Image.new("RGB", (width + 2 * pad, height + 2 * pad))
+    color = Image.new("RGB", (1, height))
+    for y in range(height):
+        row = y // DOT_PITCH
+        intensity = 126 - round(50 * row / max(1, glyphs.height - 1))
+        tint = OEL_BAR_BRIGHT[int(y % DOT_PITCH == 0)].lighter(intensity)
+        color.putpixel((0, y), tint.getRgb()[:3])
+    lit.paste(color.resize((width, height), Image.Resampling.NEAREST), (pad, pad), dots)
+    bloom = ImageChops.add(lit, lit.filter(ImageFilter.GaussianBlur(2.5)))
+
+    def to_qimage(image):
+        return QImage(image.tobytes(), image.width, image.height, image.width * 3,
+                      QImage.Format.Format_RGB888).copy()
+
+    return to_qimage(lit), to_qimage(bloom)
 
 
 class Stereo(QWidget):
@@ -811,7 +839,7 @@ class Stereo(QWidget):
         frame.fill(Qt.GlobalColor.black)
         if self._title_strip is None:
             return frame
-        strip = self._title_strip
+        strip = self._title_strip[int(self.glow)]
         gap = 32
         moving = strip.width() > OEL_WIDTH - gap
         if moving:
