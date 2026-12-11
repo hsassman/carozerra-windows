@@ -162,6 +162,7 @@ G = {
     "mode": (0.938, 0.755, 0.041, 0.056),
     "eq": (0.184, 0.810, 0.046, 0.048),
     "logo": (0.493, 0.235, 0.063, 0.048),
+    "lock": (0.894, 0.210),
     "esc":  (0.9480, 0.2797), "esc_hw": 0.0390, "esc_hh": 0.0675,
 }
 
@@ -186,6 +187,7 @@ HELP_GROUPS = (
                        ("MODE", "show or hide the scrolling track title"),
                        ("LEFT EQ", "show or hide the live audio spectrum")) if WINDOWS else ())),
                    ("FUNC", "toggle the phosphor glow effect"),
+                   ("OPEN (beside ESC)", "lock / unlock faceplate position"),
                    ("ESC BUTTON", "close the app (Esc closes the guide first)"),
                    ("BODY / EDGE", "drag the body to move; drag an edge to resize"))),
     ("SHORTCUTS", (("Ctrl + wheel", "scale around the pointer"),
@@ -426,7 +428,7 @@ class Stereo(QWidget):
                 legacy = server.full_requested.is_set()
                 server.full_requested.clear()
             version, full, _, _ = server.packet
-            chrome = (self.vol, self.help_on)
+            chrome = (self.vol, self.help_on, self.position_locked)
             width, height = 960, 310
             x, y, w, h = G["screen"]
             screen = QRectF(x * width, y * height, w * width, h * height)
@@ -466,7 +468,9 @@ class Stereo(QWidget):
         if action.startswith("touch/"):
             _, x, y, delta = action.split("/")
             kind, value = self._hit(int(x) * BASE_W / 1000, int(y) * BASE_H / 1000)
-            if kind == "knob" and self.vol is not None:
+            if kind == "lock":
+                self._toggle_position_lock()
+            elif kind == "knob" and self.vol is not None:
                 self._set_vol(self.vol + int(delta))
             elif kind == "media":
                 self._media(value)
@@ -492,6 +496,7 @@ class Stereo(QWidget):
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.settings = QSettings("Carozerra", "Carozerra")
+        self.position_locked = self.settings.value("positionLocked", False, type=bool)
         self._compact_mode = False
         self._restoring_geometry = False
         self._geometry_save_timer = QTimer(self)
@@ -705,6 +710,8 @@ class Stereo(QWidget):
         return (pos.x() - fr.x()) / s, (pos.y() - fr.y()) / s
 
     def _zoom_at(self, position, pointer, steps):
+        if self.position_locked:
+            return
         screen = QGuiApplication.screenAt(pointer.toPoint()) or self.screen()
         bounds = screen.availableGeometry()
         if self._compact_mode:
@@ -765,6 +772,14 @@ class Stereo(QWidget):
                      sw * fr.width(), sh * fr.height())
         self._draw_screen(p, scr)
         self._draw_knob(p, fr)
+        if self.position_locked:
+            x, y = G["lock"]
+            center = QPointF(fr.left() + x * fr.width(), fr.top() + y * fr.height())
+            p.save()
+            p.setPen(QPen(HELP_OEL, max(1, fr.width() / 650)))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(center, fr.width() * .013, fr.width() * .013)
+            p.restore()
         if self.help_on:
             self._draw_help(p, fr, s)
 
@@ -832,12 +847,6 @@ class Stereo(QWidget):
         # granular OEL finish of the spectrum and source animations.
         for line_y in range(0, OEL_HEIGHT, DOT_PITCH * 2):
             painter.fillRect(0, line_y, OEL_WIDTH, 1, QColor(0, 0, 0, 34))
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
-        for cell_x in range(0, OEL_WIDTH, DOT_PITCH * 8):
-            grain = ((cell_x * 13) ^ int(self._title_started * 17)) & 3
-            painter.fillRect(cell_x, y + DOT_PITCH, 1,
-                             max(1, strip.height() - 2 * TITLE_BLOOM_PAD),
-                             QColor(18, 120 + grain * 12, 132 + grain * 12, 35))
         painter.end()
         return frame
 
@@ -1159,6 +1168,9 @@ class Stereo(QWidget):
 
     def _hit(self, bx, by):
         """Map a faceplate-space point to a control action (pure, testable)."""
+        x, y = G["lock"]
+        if math.hypot(bx - x * BASE_W, by - y * BASE_H) <= .016 * BASE_W:
+            return ("lock", None)
         x, y, w, h = G["logo"]
         if abs(bx - x * BASE_W) <= w * BASE_W and abs(by - y * BASE_H) <= h * BASE_H:
             return ("help", None)
@@ -1194,11 +1206,18 @@ class Stereo(QWidget):
             return ("quit", None)
         return (None, None)
 
+    def _toggle_position_lock(self):
+        self.position_locked = not self.position_locked
+        self.settings.setValue("positionLocked", self.position_locked)
+        self._show_status("Position locked" if self.position_locked else "Position unlocked")
+        self.update()
+
     def mousePressEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton:
             return
         if self._compact_mode:
-            self.windowHandle().startSystemMove()
+            if not self.position_locked:
+                self.windowHandle().startSystemMove()
             return
         kind, data = self._hit(*self.to_base(e.position()))
         if kind == "help":
@@ -1209,7 +1228,7 @@ class Stereo(QWidget):
                 self._hide_help()
             return
         mask = self._edges(e.position())
-        if mask:
+        if mask and not self.position_locked:
             self.windowHandle().startSystemResize(Qt.Edge(mask)); return
 
         if kind == "knob":
@@ -1229,10 +1248,12 @@ class Stereo(QWidget):
         elif kind == "display": self._toggle_display(data)
         elif kind == "glow":   self.glow = not self.glow; self.update()
         elif kind == "quit":   self.close()
-        else:                  self.windowHandle().startSystemMove()
+        elif kind == "lock":   self._toggle_position_lock()
+        elif not self.position_locked: self.windowHandle().startSystemMove()
 
     def mouseMoveEvent(self, e):
         if self._compact_mode:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
             tooltip = "Compact overlay · drag to move · double-click or F3 to expand"
             if tooltip != self.toolTip():
                 self.setToolTip(tooltip)
@@ -1247,9 +1268,13 @@ class Stereo(QWidget):
             self._set_vol(self._drag_vol)
         else:
             kind, data = self._hit(bx, by)
+            clickable = kind is not None and (not self.help_on or kind == "help")
+            self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
             tooltip = (f"{data + 1} · {THEMES[data]} · {len(self.themes[data])} animations; "
                        "click again to cycle" if kind == "preset" else "")
-            if kind == "display":
+            if kind == "lock":
+                tooltip = "Unlock faceplate position" if self.position_locked else "Lock faceplate position"
+            elif kind == "display":
                 tooltip = "Toggle track title" if data == "title" else "Toggle live spectrum"
             elif kind == "help":
                 tooltip = "Show or hide controls (F1)"
