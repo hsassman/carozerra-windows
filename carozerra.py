@@ -365,9 +365,8 @@ def make_oel_text(text):
         glyphs = glyphs.crop(bounds)
     width, height = glyphs.width * DOT_PITCH, glyphs.height * DOT_PITCH
     dots = glyphs.resize((width, height), Image.Resampling.NEAREST)
-    # Keep the glyph silhouette intact. A low-contrast vertical seam hints at
-    # the cell pitch without cutting dark scanlines through horizontal strokes.
-    pad = 8
+    # Leave space for the wide halo beyond the first and last lit cells.
+    pad = 24
     lit = Image.new("RGB", (width + 2 * pad, height + 2 * pad))
     tile = Image.new("RGB", (DOT_PITCH, height))
     top, bottom = (98, 224, 229), (35, 148, 161)
@@ -375,14 +374,21 @@ def make_oel_text(text):
         t = y / max(1, height - 1)
         tint = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom))
         for x in range(DOT_PITCH):
-            tile.putpixel((x, y), tint if x < DOT_PITCH - 1 else
-                          tuple(round(c * .94) for c in tint))
+            # The one-pixel gutters deepen gradually toward the baseline.
+            lower = max(0.0, (t - .48) / .52)
+            seam = .06 if x == DOT_PITCH - 1 else 0.0
+            if x == DOT_PITCH - 1 or y % DOT_PITCH == DOT_PITCH - 1:
+                seam += .22 * lower
+            tile.putpixel((x, y), tuple(round(c * (1 - seam)) for c in tint))
     color = Image.new("RGB", (width, height))
     for x in range(0, width, DOT_PITCH):
         color.paste(tile, (x, 0))
     lit.paste(color, (pad, pad), dots)
-    halo = lit.filter(ImageFilter.GaussianBlur(2.5)).point(lambda c: round(c * .30))
-    bloom = ImageChops.add(lit, halo)
+    # Screen blend, as on the preset faces: a tight phosphor core and a
+    # wider diffuse spill, both driven by the actual brightness of the cells.
+    core = lit.filter(ImageFilter.GaussianBlur(2.5)).point(lambda c: round(c * .85))
+    spill = lit.filter(ImageFilter.GaussianBlur(8)).point(lambda c: round(c * .50))
+    bloom = ImageChops.screen(ImageChops.screen(lit, core), spill)
 
     def to_qimage(image):
         return QImage(image.tobytes(), image.width, image.height, image.width * 3,
